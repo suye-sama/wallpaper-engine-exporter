@@ -105,3 +105,51 @@ def test_clear_old_frames_removes_only_frame_pngs(tmp_path):
 def test_clear_old_frames_handles_empty_or_missing_dir(tmp_path):
     assert clear_old_frames(tmp_path) == 0
     assert clear_old_frames(tmp_path / "missing") == 0
+
+
+def test_cancel_and_timeout_keep_previous_batch_and_manual_files(tmp_path):
+    from wallpaper_exporter.frame_extractor import VideoFrameExtractor
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QUrl
+
+    app = QApplication.instance() or QApplication([])
+    extractor = VideoFrameExtractor()
+    existing = tmp_path / "frame_001.png"
+    existing.write_bytes(b"previous")
+    favorite = tmp_path / "frame_favorite.png"
+    favorite.write_bytes(b"favorite")
+    errors = []
+    extractor.failed.connect(errors.append)
+    for cancel in (True, False):
+        assert extractor.start(tmp_path / "clip.mp4", [1000], tmp_path)
+        if cancel:
+            extractor.cancel()
+        else:
+            extractor._on_frame_timeout()
+        assert sorted(tmp_path.iterdir()) == sorted([existing, favorite])
+        assert existing.read_bytes() == b"previous"
+    assert len(errors) == 2
+    assert extractor._player.source() == QUrl()
+
+
+def test_accept_only_decoded_frame_covering_requested_time(tmp_path):
+    from unittest.mock import Mock
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    from wallpaper_exporter.frame_extractor import VideoFrameExtractor
+
+    app = QApplication.instance() or QApplication([])
+    extractor = VideoFrameExtractor()
+    extractor._active = extractor._accept_frame = True
+    extractor._target_ms = 1000
+    extractor._save_image = Mock()
+    frame = Mock()
+    frame.startTime.return_value = 500_000
+    frame.endTime.return_value = 530_000
+    extractor._on_frame_changed(frame)
+    frame.toImage.assert_not_called()
+    frame.startTime.return_value = 990_000
+    frame.endTime.return_value = 1_020_000
+    frame.toImage.return_value = QImage(2, 2, QImage.Format.Format_RGB32)
+    extractor._on_frame_changed(frame)
+    extractor._save_image.assert_called_once()

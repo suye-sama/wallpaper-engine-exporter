@@ -531,13 +531,14 @@ class VideoFramePage(QWidget):
             else None
         )
         output_dir = frames_folder_for(
-            self.settings.export_root, self.current_entry.title
+            self.settings.export_root, self.current_entry.title, self.current_entry.workshop_id
         )
 
         extractor = VideoFrameExtractor(self)
         extractor.progress.connect(self._on_extract_progress)
         extractor.finished.connect(self._on_extract_finished)
         extractor.failed.connect(self._on_extract_failed)
+        self._requested_frames = len(timestamps)
         self._extractor = extractor
         self._update_extract_enabled()
         self.result_label.setText(f"提取中 0/{len(timestamps)} ...")
@@ -556,9 +557,9 @@ class VideoFramePage(QWidget):
         if files:
             self._last_output_dir = Path(files[0]).parent
             self.open_button.setEnabled(True)
-            self.result_label.setText(
-                f"已保存 {len(files)} 帧到 {self._last_output_dir}"
-            )
+            skipped = self._requested_frames - len(files)
+            detail = f"，跳过 {skipped} 个未匹配时间点" if skipped else ""
+            self.result_label.setText(f"已保存 {len(files)} 帧{detail} · {self._last_output_dir}")
 
     def _on_extract_failed(self, message: str) -> None:
         self._finish_extraction()

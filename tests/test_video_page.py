@@ -172,7 +172,7 @@ def test_extract_uses_current_position_and_parameters(tmp_path, monkeypatch):
     video_path, timestamps, output_dir, target_width = extractor.started[0]
     assert video_path == video_entry.main_file
     assert timestamps == [5_000, 7_000, 9_000]
-    assert output_dir == settings.export_root / "视频帧" / "My cool video"
+    assert output_dir == settings.export_root / "视频帧" / "My cool video [100]"
     assert target_width == 1280
 
     extractor.finished.emit([output_dir / "frame_001.png"])

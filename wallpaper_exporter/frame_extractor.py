@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage
@@ -9,7 +12,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from .paths import frames_folder_for
 
 FRAME_TIMEOUT_MS = 4000
-SEEK_POSITION_TOLERANCE_MS = 250
+MEDIA_LOAD_TIMEOUT_MS = 15_000
 
 
 def compute_timestamps(
@@ -55,7 +58,7 @@ def clear_old_frames(output_dir: Path) -> int:
 
     removed = 0
     for path in Path(output_dir).glob("frame_*.png"):
-        if path.is_file():
+        if re.fullmatch(r"frame_[0-9]{3,}\.png", path.name) and path.is_file():
             path.unlink()
             removed += 1
     return removed
@@ -100,6 +103,7 @@ class VideoFrameExtractor(QObject):
         self._timer.timeout.connect(self._on_frame_timeout)
 
         self._active = False
+        self._accept_frame = False
         self._waiting_for_load = False
         self._timestamps: list[int] = []
         self._target_ms = 0
@@ -107,6 +111,7 @@ class VideoFrameExtractor(QObject):
         self._target_width: int | None = None
         self._output_dir = Path()
         self._saved: list[Path] = []
+        self._staging: TemporaryDirectory | None = None
 
     # -- public API ---------------------------------------------------------
 
@@ -131,18 +136,24 @@ class VideoFrameExtractor(QObject):
         self._saved = []
         self._target_width = target_width
         self._output_dir = Path(output_dir)
-        self._output_dir.mkdir(parents=True, exist_ok=True)
-        clear_old_frames(self._output_dir)
+        try:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
+            self._staging = TemporaryDirectory(prefix=".extract-", dir=self._output_dir)
+            self._batch = Path(self._staging.name) / "frames"
+            self._batch.mkdir()
+        except OSError as exc:
+            self._fail(f"无法创建截图目录：{exc}")
+            return False
 
         self._waiting_for_load = True
+        self._timer.start(MEDIA_LOAD_TIMEOUT_MS)
         self._player.setSource(QUrl.fromLocalFile(str(video_path)))
         return True
 
     def cancel(self) -> None:
         if not self._active:
             return
-        self._stop()
-        self.failed.emit("已取消提取")
+        self._fail("已取消提取")
 
     # -- internals ----------------------------------------------------------
 
@@ -152,6 +163,13 @@ class VideoFrameExtractor(QObject):
         self._waiting_for_load = False
         self._player.pause()
         self._player.setSource(QUrl())
+        if self._staging is not None:
+            self._staging.cleanup()
+            self._staging = None
+
+    def _fail(self, message: str) -> None:
+        self._stop()
+        self.failed.emit(message)
 
     def _on_media_status(self, status) -> None:
         if not self._active or not self._waiting_for_load:
@@ -160,27 +178,35 @@ class VideoFrameExtractor(QObject):
             self._waiting_for_load = False
             self._begin_frame()
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
-            self._stop()
-            self.failed.emit("无法加载视频（可能是缺少对应的解码器）")
+            self._fail("无法加载视频（可能是缺少对应的解码器）")
 
     def _on_player_error(self, error, message: str) -> None:
         if not self._active:
             return
-        self._stop()
-        self.failed.emit(f"视频播放出错：{message or error}")
+        self._fail(f"视频播放出错：{message or error}")
 
     def _begin_frame(self) -> None:
+        if not self._active:
+            return
         self._target_ms = self._timestamps[self._index]
-        self._player.pause()
-        self._player.setPosition(self._target_ms)
+        self._accept_frame = True
         self._timer.start(FRAME_TIMEOUT_MS)
+        self._player.setPosition(self._target_ms)
+        self._player.play()
 
     def _on_frame_changed(self, frame) -> None:
-        if not self._active or self._waiting_for_load:
+        if not self._active or not self._accept_frame:
             return
-        if abs(self._player.position() - self._target_ms) > SEEK_POSITION_TOLERANCE_MS:
-            return  # stale frame from before the seek settled
-
+        start = frame.startTime()  # QVideoFrame timestamps are microseconds.
+        end = frame.endTime()
+        target = self._target_ms * 1000
+        if start < 0 or start > target:
+            return
+        if end <= start:
+            fps = frame.surfaceFormat().frameRate()
+            end = start + (round(1_000_000 / fps) if fps > 0 else 1)
+        if target >= end:
+            return
         image = frame.toImage()
         if image.isNull():
             return
@@ -189,9 +215,8 @@ class VideoFrameExtractor(QObject):
     def _on_frame_timeout(self) -> None:
         if not self._active:
             return
-        image = self._sink.videoFrame().toImage()
-        if not image.isNull():
-            self._save_image(image)
+        if self._waiting_for_load:
+            self._fail("视频加载超时")
             return
         self._advance()
 
@@ -201,25 +226,36 @@ class VideoFrameExtractor(QObject):
                 self._target_width,
                 Qt.TransformationMode.SmoothTransformation,
             )
-        output_path = self._output_dir / frame_filename(self._index + 1)
+        output_path = self._batch / frame_filename(self._index + 1)
         if not image.save(str(output_path), "PNG"):
-            self._advance()
+            self._fail(f"保存截图失败：{output_path.name}")
             return
         self._saved.append(output_path)
         self._advance()
 
     def _advance(self) -> None:
+        self._accept_frame = False
+        self._timer.stop()
+        self._player.pause()
         self._index += 1
-        self.progress.emit(min(self._index, len(self._timestamps)), len(self._timestamps))
-        if self._index >= len(self._timestamps):
-            saved = list(self._saved)
-            self._stop()
-            if saved:
-                self.finished.emit(saved)
-            else:
-                self.failed.emit("未能从视频中提取到任何帧（可能是解码器不支持该格式）")
+        self.progress.emit(self._index, len(self._timestamps))
+        if self._index < len(self._timestamps):
+            QTimer.singleShot(0, self, self._begin_frame)
             return
-        self._begin_frame()
+        if not self._saved:
+            self._fail("没有解码到对应时间的画面")
+            return
+
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        folder = self._output_dir / stamp
+        try:
+            self._batch.rename(folder)
+        except OSError as exc:
+            self._fail(f"保存截图批次失败：{exc}")
+            return
+        saved = [folder / path.name for path in self._saved]
+        self._stop()
+        self.finished.emit(saved)
 
 
 def default_output_folder(export_root: Path, title: str) -> Path:
