@@ -34,7 +34,7 @@ def test_export_wallpaper_copies_direct_image_and_writes_info(tmp_path):
 
     result = export_wallpaper(entry, make_settings(tmp_path), ExportOptions())
 
-    output_dir = tmp_path / "exports" / "导出原图" / "A_B"
+    output_dir = tmp_path / "exports" / "导出原图" / "A_B [1]"
     info = json.loads((output_dir / "info.json").read_text(encoding="utf-8"))
     assert result.method == "direct"
     assert (output_dir / "original.png").read_bytes() == b"png"
@@ -59,7 +59,7 @@ def test_export_wallpaper_copies_direct_video_and_writes_info(tmp_path):
         tmp_path
         / "exports"
         / "导出原图"
-        / "Silvervale Summer 2025 [4K-60FPS]"
+        / "Silvervale Summer 2025 [4K-60FPS] [3611760129]"
     )
     info = json.loads((output_dir / "info.json").read_text(encoding="utf-8"))
     assert result.method == "direct"
@@ -153,6 +153,7 @@ def test_export_wallpaper_extracts_scene_pkg_before_composing(tmp_path, monkeypa
     item.mkdir()
     scene_pkg = item / "scene.pkg"
     scene_pkg.write_bytes(b"pkg")
+    (item / "scene.json").write_text("stale extraction")
     entry = WallpaperEntry(
         workshop_id="3",
         title="Packed",
@@ -183,10 +184,16 @@ def test_export_wallpaper_extracts_scene_pkg_before_composing(tmp_path, monkeypa
     )
     monkeypatch.setattr("wallpaper_exporter.exporter.compose_auto", fake_compose_auto)
 
+    from wallpaper_exporter.wallpaper_engine.compose_we_auto import SceneAnalysis
+    monkeypatch.setattr("wallpaper_exporter.exporter.analyze_scene", lambda path: SceneAnalysis("static"))
     result = export_wallpaper(entry, settings, ExportOptions())
 
     assert result.method == "static"
-    assert calls == [(scene_pkg, item, settings.repkg_path)]
+    pkg, destination, tool = calls[0]
+    assert (pkg, tool) == (scene_pkg, settings.repkg_path)
+    assert not destination.is_relative_to(item)
+    assert not destination.exists()
+    assert (item / "scene.json").read_text() == "stale extraction"
 
 
 def test_extract_scene_pkg_uses_overwrite_flag(tmp_path, monkeypatch):

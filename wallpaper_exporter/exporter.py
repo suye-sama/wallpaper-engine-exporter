@@ -3,6 +3,10 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections.abc import Callable
+from contextlib import ExitStack
+from tempfile import TemporaryDirectory
+from threading import Event
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +14,7 @@ from typing import Any
 
 from .wallpaper_engine.compose_we_auto import analyze_scene, compose_auto
 
+from .wallpaper_engine.compose_we_static import EmptyComposition
 from .indexer import DIRECT_MEDIA_SUFFIXES, WallpaperEntry
 from .paths import export_folder_for
 from .settings import AppSettings
@@ -22,6 +27,8 @@ class ExportOptions:
     height: int | None = None
     render_capture_count: int = 5
     render_capture_interval: float = 0.3
+    confirm_render: Callable[[str], bool] | None = None
+    cancel_event: Event | None = None
 
 
 @dataclass(frozen=True)
@@ -39,54 +46,73 @@ class ExportNeedsRenderCapture(RuntimeError):
 def export_wallpaper(
     entry: WallpaperEntry, settings: AppSettings, options: ExportOptions
 ) -> ExportResult:
-    output_dir = export_folder_for(settings.export_root, entry.title)
+    output_dir = export_folder_for(settings.export_root, entry.title, entry.workshop_id)
     output_dir.mkdir(parents=True, exist_ok=True)
-
     if _is_direct_media(entry.main_file):
         return _export_direct_media(entry, output_dir)
 
     scene_root = _scene_root_for(entry)
     if scene_root is None:
-        raise RuntimeError(f"No exportable image or scene found for {entry.title}")
+        raise RuntimeError(f"找不到可导出的媒体或场景：{entry.title}")
 
-    if not (scene_root / "scene.json").exists():
-        if entry.has_scene_pkg:
-            scene_pkg = _scene_pkg_for(entry, scene_root)
-            extract_scene_pkg(scene_pkg, scene_root, settings.repkg_path)
-        if not (scene_root / "scene.json").exists():
-            raise RuntimeError("scene.pkg exists but extracted scene.json is missing")
-    if not (scene_root / "scene.json").exists():
-        raise RuntimeError(f"Scene folder does not contain scene.json: {scene_root}")
+    with ExitStack() as cleanup:
+        package = _scene_pkg_for(entry, scene_root)
+        if package.is_file():
+            scene_root = Path(cleanup.enter_context(TemporaryDirectory(prefix="we_scene_")))
+            extract_scene_pkg(package, scene_root, settings.repkg_path)
+        if not (scene_root / "scene.json").is_file():
+            raise RuntimeError(f"找不到 scene.json：{scene_root}")
 
-    analysis = analyze_scene(scene_root)
-    if analysis.method == "render" and not options.allow_render_capture:
-        raise ExportNeedsRenderCapture("; ".join(analysis.reasons))
+        analysis = analyze_scene(scene_root)
+        reason = "；".join(analysis.reasons)
+        if analysis.method == "static":
+            output_path = output_dir / "composite.png"
+            try:
+                result = compose_auto(scene_root, output_path, force="static", fallback_to_render=False)
+            except EmptyComposition as exc:
+                reason = str(exc)
+            else:
+                if "summary" in result and package.is_file():
+                    result["summary"]["input"] = str(package)
+                return _finish_scene_export(entry, output_dir, "static", output_path, result)
 
-    if analysis.method == "render":
-        output_path = output_dir / "render.png"
+        if not options.allow_render_capture:
+            if options.confirm_render is None:
+                raise ExportNeedsRenderCapture(reason)
+            if not options.confirm_render(reason):
+                raise InterruptedError("已取消抓图")
+
+        # Publish only after all candidate frames were captured successfully.
+        staging = Path(cleanup.enter_context(TemporaryDirectory(dir=output_dir)))
+        render_input = entry.root / "project.json"
+        if not render_input.is_file():
+            render_input = package if package.is_file() else scene_root
         result = compose_auto(
-            scene_root,
-            output_path,
-            force="render",
-            width=options.width,
-            height=options.height,
-            wallpaper_exe=settings.wallpaper_exe,
+            scene_root, staging / "render.png", render_input=render_input, force="render",
+            width=options.width, height=options.height, wallpaper_exe=settings.wallpaper_exe,
             capture_count=options.render_capture_count,
-            capture_interval=options.render_capture_interval,
+            capture_interval=options.render_capture_interval, background=True,
+            cancel_event=options.cancel_event,
         )
-        method = "render"
-    else:
-        output_path = output_dir / "composite.png"
-        result = compose_auto(
-            scene_root,
-            output_path,
-            force="static",
-            fallback_to_render=False,
-        )
-        method = str(result.get("method", "static"))
-        if method == "render" and not options.allow_render_capture:
-            raise ExportNeedsRenderCapture("render capture required")
+        if options.cancel_event is not None and options.cancel_event.is_set():
+            raise InterruptedError("已取消抓图")
+        summary = result["summary"]
+        destinations = []
+        for candidate in summary["outputs"]:
+            captured = Path(candidate)
+            dest = output_dir / captured.name
+            captured.replace(dest)
+            destinations.append(str(dest))
+        summary["outputs"] = destinations
+        output_path = output_dir / "render.png"
+        summary["output"] = result["output"] = str(output_path)
+        return _finish_scene_export(entry, output_dir, "render", output_path, result)
 
+
+def _finish_scene_export(
+    entry: WallpaperEntry, output_dir: Path, method: str, output_path: Path,
+    result: dict[str, Any],
+) -> ExportResult:
     files = _render_files(method, output_path, result)
     _copy_preview(entry, output_dir, files)
     _write_info(entry, output_dir, method, files, result)
@@ -152,7 +178,9 @@ def extract_scene_pkg(scene_pkg: Path, destination: Path, repkg_path: Path) -> N
         command,
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if completed.returncode != 0:
         details = (completed.stderr or completed.stdout or "").strip()

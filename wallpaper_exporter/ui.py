@@ -3,8 +3,9 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal, QThread
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .exporter import ExportNeedsRenderCapture, ExportOptions, export_wallpaper
+from .exporter import ExportOptions, ExportResult, export_wallpaper
 from .indexer import (
     DIRECT_IMAGE_SUFFIXES,
     DIRECT_VIDEO_SUFFIXES,
@@ -100,6 +101,39 @@ class WallpaperCard(QFrame):
         layout.addWidget(self.export_button)
 
 
+class ExportWorker(QThread):
+    confirmation_needed = Signal(str)
+
+    def __init__(self, entry: WallpaperEntry, settings: AppSettings, parent: QWidget):
+        super().__init__(parent)
+        self.entry = entry
+        self.settings = settings
+        self.cancel_event = Event()
+        self.decision = Event()
+        self.result: ExportResult | None = None
+        self.error = ""
+
+    def confirm_render(self, reason: str) -> bool:
+        self.confirmation_needed.emit(reason)
+        self.decision.wait()
+        return not self.cancel_event.is_set()
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+        self.decision.set()
+
+    def run(self) -> None:
+        try:
+            self.result = export_wallpaper(
+                self.entry, self.settings,
+                ExportOptions(confirm_render=self.confirm_render, cancel_event=self.cancel_event),
+            )
+        except InterruptedError:
+            self.error = "已取消抓图"
+        except Exception as exc:
+            self.error = f"导出失败：{exc}"
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self,
@@ -113,6 +147,8 @@ class MainWindow(QMainWindow):
         self.entries: list[WallpaperEntry] = []
         self.filtered_entries: list[WallpaperEntry] = []
         self.last_output_dir: Path | None = None
+        self.worker: ExportWorker | None = None
+        self._close_after_export = False
         self.cards: list[WallpaperCard] = []
         self._grid_columns = 0
         self._preview_cache: dict[tuple[Path, int, int], QPixmap | None] = {}
@@ -159,6 +195,22 @@ class MainWindow(QMainWindow):
         self.open_button.setEnabled(False)
         toolbar.addWidget(self.open_button)
         outer.addLayout(toolbar)
+
+        actions = QHBoxLayout()
+        self.export_status = QLabel()
+        self.export_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.export_status.setWordWrap(True)
+        self.export_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.export_status.hide()
+        actions.addWidget(self.export_status, 1)
+        self.capture_button = QPushButton("后台抓图")
+        self.capture_button.clicked.connect(self._approve_capture)
+        self.cancel_button = QPushButton("取消抓图")
+        self.cancel_button.clicked.connect(self._cancel_capture)
+        for button in (self.capture_button, self.cancel_button):
+            button.hide()
+            actions.addWidget(button)
+        outer.addLayout(actions)
 
         self.gallery_scroll = QScrollArea()
         self.gallery_scroll.setObjectName("galleryScroll")
@@ -406,6 +458,8 @@ class MainWindow(QMainWindow):
                 preview,
                 preview_message,
             )
+            if self.worker is not None:
+                card.export_button.setEnabled(False)
             card.export_requested.connect(self.export_entry)
             self.cards.append(card)
             self.gallery_layout.addWidget(card, index // columns, index % columns)
@@ -423,36 +477,65 @@ class MainWindow(QMainWindow):
             self._rebuild_grid()
 
     def export_entry(self, entry: WallpaperEntry) -> None:
-        try:
-            result = self._run_export(entry, ExportOptions(allow_render_capture=False))
-        except ExportNeedsRenderCapture as exc:
-            answer = QMessageBox.question(
-                self,
-                "需要抓图",
-                f"{entry.title}\n\n{exc}\n\n是否打开 Wallpaper Engine 连拍候选帧？",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                self.statusBar().showMessage("已取消抓图", 5000)
-                return
-            result = self._run_export(entry, ExportOptions(allow_render_capture=True))
-        except Exception as exc:
-            QMessageBox.critical(self, "导出失败", str(exc))
+        if self.worker is not None or self.settings is None:
             return
+        self.worker = ExportWorker(entry, self.settings, self)
+        self.worker.confirmation_needed.connect(self._ask_for_capture)
+        self.worker.finished.connect(self._export_finished)
+        for card in self.cards:
+            card.export_button.setEnabled(False)
+        self.export_status.setText(f"正在导出「{entry.title}」…")
+        self.export_status.show()
+        self.worker.start()
 
-        self.last_output_dir = result.output_dir
-        self.open_button.setEnabled(True)
-        self.statusBar().showMessage(f"导出完成：{result.output_dir}", 8000)
-        QMessageBox.information(self, "导出完成", str(result.output_dir))
+    def _ask_for_capture(self, reason: str) -> None:
+        if self.worker is None or self._close_after_export:
+            return
+        self.export_status.setText(f"「{self.worker.entry.title}」需要引擎抓图。{reason}")
+        self.capture_button.show()
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
 
-    def _run_export(
-        self, entry: WallpaperEntry, options: ExportOptions
-    ):
-        assert self.settings is not None
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            return export_wallpaper(entry, self.settings, options)
-        finally:
-            QApplication.restoreOverrideCursor()
+    def _approve_capture(self) -> None:
+        if self.worker is None:
+            return
+        self.capture_button.hide()
+        self.export_status.setText(f"正在后台抓取「{self.worker.entry.title}」，等待场景加载约 20 秒…")
+        self.worker.decision.set()
+
+    def _cancel_capture(self) -> None:
+        if self.worker is not None:
+            self.capture_button.hide()
+            self.cancel_button.setEnabled(False)
+            self.export_status.setText("正在取消抓图…")
+            self.worker.cancel()
+
+    def _export_finished(self) -> None:
+        worker = self.worker
+        if worker is None:
+            return
+        self.worker = None
+        self.cancel_button.hide()
+        self.capture_button.hide()
+        for card in self.cards:
+            card.export_button.setEnabled(not bool(card.entry.error))
+        if worker.result is not None:
+            self.last_output_dir = worker.result.output_dir
+            self.open_button.setEnabled(True)
+            self.export_status.setText(f"已导出「{worker.entry.title}」 · {self.last_output_dir}")
+        else:
+            self.export_status.setText(worker.error)
+        worker.deleteLater()
+        if self._close_after_export:
+            self.close()
+
+    def closeEvent(self, event) -> None:
+        if self.worker is not None:
+            self._close_after_export = True
+            self._cancel_capture()
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def open_last_output(self) -> None:
         if not self.last_output_dir:

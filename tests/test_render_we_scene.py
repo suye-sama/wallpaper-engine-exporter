@@ -134,7 +134,7 @@ def test_render_scene_captures_burst_frames_in_one_window(tmp_path, monkeypatch)
         lambda explicit_path=None: Path(r"D:\we\wallpaper64.exe"),
     )
     monkeypatch.setattr(render_module, "launch_wallpaper_window", lambda command: DummyProcess())
-    monkeypatch.setattr(render_module, "wait_for_window", lambda title, timeout: 123)
+    monkeypatch.setattr(render_module, "wait_for_window", lambda title, timeout, cancel_event: 123)
     monkeypatch.setattr(
         render_module,
         "prepare_window",
@@ -179,7 +179,7 @@ def test_launch_wallpaper_window_uses_non_blocking_popen(monkeypatch):
     class DummyProcess:
         pass
 
-    def fake_popen(command):
+    def fake_popen(command, **kwargs):
         calls.append(command)
         return DummyProcess()
 
@@ -266,3 +266,37 @@ def test_resolve_wallpaper_exe_ignores_directory_candidates(monkeypatch, tmp_pat
     monkeypatch.setattr(render_module.shutil, "which", lambda name: None)
 
     assert resolve_wallpaper_exe(invalid_explicit_path) == discovered
+
+
+def test_background_wait_can_cancel_and_closes_private_window(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from threading import Event
+    from unittest.mock import Mock
+    import pytest
+
+    project = tmp_path / "project.json"
+    project.write_text("{}")
+    monkeypatch.setattr(render_module, "set_process_dpi_aware", lambda: None)
+    monkeypatch.setattr(render_module, "resolve_wallpaper_exe", lambda _: tmp_path / "we.exe")
+    prepare = Mock()
+    closed = []
+    monkeypatch.setattr(render_module, "prepare_window", prepare)
+    event = Event()
+
+    @contextmanager
+    def private_window(exe, name, command, close, timeout, cancel_event):
+        assert "-activate" not in command
+        assert close[-1] == name
+        cancel_event.set()
+        try:
+            yield 123
+        finally:
+            closed.append(name)
+
+    monkeypatch.setattr(render_module, "private_render_window", private_window)
+    with pytest.raises(InterruptedError):
+        render_scene(project, tmp_path / "out.png", background=True, cancel_event=event)
+    assert prepare.call_args.kwargs["activate"] is False
+    assert prepare.call_args.kwargs["topmost"] is False
+    assert len(closed) == 1
+    assert not (tmp_path / "out.png").exists()

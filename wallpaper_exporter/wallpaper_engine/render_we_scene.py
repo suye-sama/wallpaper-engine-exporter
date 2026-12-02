@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from contextlib import ExitStack
 import json
 import os
 import shutil
@@ -13,11 +14,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from threading import Event
+from uuid import uuid4
 from typing import Any
 from ctypes import wintypes
 
 from PIL import Image
 
+from .capture_desktop import private_render_window
 from ..discovery import discover_wallpaper_paths
 
 GENERATED_PROJECT_NAME = "_codex_render_project.json"
@@ -156,6 +160,11 @@ def stage_wallpaper_file_for_engine(
 
 
 def launch_wallpaper_window(command: list[str]) -> subprocess.Popen[Any]:
+    if sys.platform == "win32" and "-activate" not in command:
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 4  # SW_SHOWNOACTIVATE
+        return subprocess.Popen(command, startupinfo=startup)
     return subprocess.Popen(command)
 
 
@@ -279,8 +288,6 @@ def _win32() -> tuple[Any, Any]:
     user32.SetWindowPos.restype = wintypes.BOOL
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.restype = wintypes.BOOL
-    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-    user32.SetCursorPos.restype = wintypes.BOOL
     user32.GetWindowDC.argtypes = [wintypes.HWND]
     user32.GetWindowDC.restype = wintypes.HDC
     user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.c_uint]
@@ -349,13 +356,20 @@ def find_window_by_title(title: str) -> int | None:
     return found[0] if found else None
 
 
-def wait_for_window(title: str, timeout: float) -> int:
+def wait_for_capture(seconds: float, cancel_event: Event | None) -> None:
+    if cancel_event is None:
+        time.sleep(seconds)
+    elif cancel_event.wait(seconds):
+        raise InterruptedError("已取消抓图")
+
+
+def wait_for_window(title: str, timeout: float, cancel_event: Event | None = None) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         hwnd = find_window_by_title(title)
         if hwnd:
             return hwnd
-        time.sleep(0.1)
+        wait_for_capture(0.1, cancel_event)
     raise TimeoutError(f"Timed out waiting for Wallpaper Engine window: {title}")
 
 
@@ -375,9 +389,10 @@ def prepare_window(
     x: int = 0,
     y: int = 0,
     topmost: bool = True,
+    activate: bool = True,
 ) -> tuple[int, int]:
     user32, _gdi32 = _win32()
-    hwnd_insert_after = wintypes.HWND(-1 if topmost else 0)
+    hwnd_insert_after = wintypes.HWND(-1 if topmost else 1)
     swp_showwindow = 0x0040
     if not user32.SetWindowPos(
         hwnd,
@@ -386,11 +401,11 @@ def prepare_window(
         y,
         width,
         height,
-        swp_showwindow,
+        swp_showwindow if activate else swp_showwindow | 0x0010,  # SWP_NOACTIVATE
     ):
         _raise_last_error("SetWindowPos")
-    user32.SetForegroundWindow(hwnd)
-    user32.SetCursorPos(x + width + 32, y + height + 32)
+    if activate:
+        user32.SetForegroundWindow(hwnd)
     return _client_size(hwnd)
 
 
@@ -483,14 +498,19 @@ def render_scene(
     allow_black_capture: bool = False,
     capture_count: int = 1,
     capture_interval: float = 0.3,
+    background: bool = False,
+    cancel_event: Event | None = None,
 ) -> dict[str, Any]:
     set_process_dpi_aware()
+    resolved_exe = resolve_wallpaper_exe(wallpaper_exe)
     wallpaper_file = ensure_wallpaper_file(input_path)
     engine_wallpaper_file, stage_cleanup = stage_wallpaper_file_for_engine(wallpaper_file)
-    resolved_exe = resolve_wallpaper_exe(wallpaper_exe)
     resolved_output = output_path or default_output_path(input_path, width, height)
     output_paths = capture_output_paths(resolved_output, capture_count)
-    name = window_name or f"CodexWERender-{os.getpid()}"
+    name = window_name or f"CodexWERender-{uuid4().hex}"
+
+    if background:
+        activate = topmost = False
 
     open_command = build_open_wallpaper_command(
         resolved_exe,
@@ -505,23 +525,28 @@ def render_scene(
     )
     close_command = build_close_wallpaper_command(resolved_exe, name)
 
-    process = launch_wallpaper_window(open_command)
-    captured_size: tuple[int, int] | None = None
-    try:
-        hwnd = wait_for_window(name, window_timeout)
-        captured_size = prepare_window(hwnd, width, height, x=x, y=y, topmost=topmost)
-        time.sleep(wait_seconds)
+    with ExitStack() as cleanup:
+        if stage_cleanup is not None:
+            cleanup.callback(stage_cleanup.cleanup)
+        if background:
+            hwnd = cleanup.enter_context(private_render_window(
+                resolved_exe, name, open_command, close_command, window_timeout, cancel_event
+            ))
+        else:
+            process = launch_wallpaper_window(open_command)
+            if not keep_open:
+                cleanup.callback(close_wallpaper_window, close_command, process)
+            hwnd = wait_for_window(name, window_timeout, cancel_event)
+        captured_size = prepare_window(
+            hwnd, width, height, x=x, y=y, topmost=topmost, activate=activate
+        )
+        wait_for_capture(wait_seconds, cancel_event)
         for index, frame_output in enumerate(output_paths):
             if index > 0:
-                time.sleep(capture_interval)
+                wait_for_capture(capture_interval, cancel_event)
             captured_size = capture_window_with_printwindow(
                 hwnd, frame_output, allow_black_capture=allow_black_capture
             )
-    finally:
-        if not keep_open:
-            close_wallpaper_window(close_command, process)
-        if stage_cleanup is not None:
-            stage_cleanup.cleanup()
 
     return {
         "input": str(input_path),

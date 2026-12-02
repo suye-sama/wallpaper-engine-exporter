@@ -7,12 +7,15 @@ import argparse
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from .compose_we_static import (
     compose_scene,
+    ignored_effect_names,
     is_visible,
     material_png_for_model,
+    parse_vec,
     read_json,
 )
 from .render_we_scene import DEFAULT_RENDER_WAIT_SECONDS, render_scene
@@ -59,7 +62,10 @@ def analyze_scene(input_dir: Path, *, draw_hidden: bool = False) -> SceneAnalysi
             analysis.hidden_layers.append(name)
             continue
 
-        if obj.get("particle") or obj.get("sound") or obj.get("text") is not None:
+        if (
+            obj.get("particle") or obj.get("model") or obj.get("text") is not None
+            or ignored_effect_names(obj) or any(parse_vec(obj.get("angles"), 3))
+        ):
             analysis.dynamic_layers.append(name)
 
         image_ref = obj.get("image")
@@ -80,17 +86,20 @@ def analyze_scene(input_dir: Path, *, draw_hidden: bool = False) -> SceneAnalysi
             analysis.missing_static_layers.append(name)
 
     if analysis.puppet_models:
-        analysis.method = "render"
         analysis.reasons.append(
-            f"puppet model(s) detected: {', '.join(analysis.puppet_models)}"
+            f"需要引擎绘制的 puppet 模型：{'、'.join(analysis.puppet_models)}"
         )
     if analysis.missing_static_layers:
-        analysis.method = "render"
         analysis.reasons.append(
-            "visible image layer(s) have no static PNG/JPG: "
-            + ", ".join(analysis.missing_static_layers)
+            "缺少静态贴图的可见图层：" + "、".join(analysis.missing_static_layers)
         )
-    if not analysis.reasons:
+    if analysis.dynamic_layers:
+        analysis.reasons.append("需要引擎绘制的图层：" + "、".join(analysis.dynamic_layers))
+    if not analysis.static_image_layers:
+        analysis.reasons.append("没有可见的静态图片图层")
+    if analysis.reasons:
+        analysis.method = "render"
+    else:
         analysis.reasons.append("regular static image layers only")
 
     return analysis
@@ -127,6 +136,8 @@ def compose_auto(
     capture_interval: float = 0.3,
     draw_hidden: bool = False,
     fallback_to_render: bool = True,
+    background: bool = False,
+    cancel_event: Event | None = None,
 ) -> dict[str, Any]:
     input_path = Path(input_path)
     output = Path(output_path) if output_path else default_output_path(input_path)
@@ -172,6 +183,8 @@ def compose_auto(
         window_timeout=window_timeout,
         window_name=window_name,
         keep_open=keep_open,
+        background=background,
+        cancel_event=cancel_event,
         capture_count=capture_count,
         capture_interval=capture_interval,
     )

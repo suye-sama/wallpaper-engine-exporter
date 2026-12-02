@@ -158,9 +158,13 @@ def ignored_effect_names(obj: dict[str, Any]) -> list[str]:
     ignored = []
     for effect in obj.get("effects") or []:
         effect_file = effect.get("file")
-        if effect_file and effect_file != "effects/opacity/effect.json":
+        if is_visible(effect.get("visible", True)) and effect_file and effect_file != "effects/opacity/effect.json":
             ignored.append(effect_file)
     return ignored
+
+
+class EmptyComposition(ValueError):
+    pass
 
 
 def compose_scene(
@@ -214,6 +218,8 @@ def compose_scene(
             }
         )
 
+    if canvas.getchannel("A").getbbox() is None:
+        raise EmptyComposition("所有图层合成后画面完全透明")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path)
     return {

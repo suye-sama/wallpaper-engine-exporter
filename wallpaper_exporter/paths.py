@@ -13,9 +13,16 @@ def sanitize_windows_name(value: str, fallback: str = "untitled") -> str:
     return cleaned or fallback
 
 
-def export_folder_for(root: Path, title: str) -> Path:
-    return Path(root) / EXPORT_GROUP_NAME / sanitize_windows_name(title)
+def _item_folder(title: str, workshop_id: str | None) -> str:
+    name = sanitize_windows_name(title)
+    if workshop_id is None:
+        return name
+    return f"{name[:100]} [{sanitize_windows_name(workshop_id)}]"
 
 
-def frames_folder_for(root: Path, title: str) -> Path:
-    return Path(root) / FRAME_GROUP_NAME / sanitize_windows_name(title)
+def export_folder_for(root: Path, title: str, workshop_id: str | None = None) -> Path:
+    return Path(root) / EXPORT_GROUP_NAME / _item_folder(title, workshop_id)
+
+
+def frames_folder_for(root: Path, title: str, workshop_id: str | None = None) -> Path:
+    return Path(root) / FRAME_GROUP_NAME / _item_folder(title, workshop_id)

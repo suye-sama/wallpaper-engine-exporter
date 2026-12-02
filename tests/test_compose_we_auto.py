@@ -159,3 +159,29 @@ def test_compose_auto_calls_renderer_for_puppet_scene(tmp_path, monkeypatch):
     assert calls[0][2]["width"] == 100
     assert calls[0][2]["height"] == 50
     assert calls[0][2]["wait_seconds"] == 20.0
+
+
+def test_visual_layers_require_capture_but_hidden_text_and_sound_do_not(tmp_path):
+    add_material(tmp_path, "bg")
+    layers = [{"image": "models/bg.json"}, {"text": "clock", "visible": False}, {"sound": "audio"}]
+    write_scene(tmp_path, layers)
+    assert analyze_scene(tmp_path).method == "static"
+
+    layers.extend([{"name": "clock", "text": "12:00"}, {"name": "rain", "particle": "rain.json"}])
+    write_scene(tmp_path, layers)
+    analysis = analyze_scene(tmp_path)
+    assert analysis.method == "render"
+    assert analysis.dynamic_layers == ["clock", "rain"]
+
+
+def test_empty_rendered_alpha_does_not_overwrite_previous_composition(tmp_path):
+    import pytest
+    from wallpaper_exporter.wallpaper_engine.compose_we_static import EmptyComposition
+
+    add_material(tmp_path, "bg")
+    write_scene(tmp_path, [{"image": "models/bg.json", "alpha": 0, "size": "5 5"}])
+    output = tmp_path / "composite.png"
+    output.write_bytes(b"previous")
+    with pytest.raises(EmptyComposition):
+        compose_auto(tmp_path, output, force="static")
+    assert output.read_bytes() == b"previous"

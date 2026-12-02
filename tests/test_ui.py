@@ -1,14 +1,16 @@
 import os
+import time
+from threading import get_ident
+
+import pytest
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from wallpaper_exporter import ui as ui_module
 from wallpaper_exporter.exporter import (
-    ExportNeedsRenderCapture,
-    ExportOptions,
     ExportResult,
 )
 from wallpaper_exporter.indexer import WallpaperEntry
@@ -66,29 +68,34 @@ def test_filter_rebuilds_a_wallpaper_card_for_each_matching_entry(tmp_path):
     app.processEvents()
 
 
+def wait_until(app, condition):
+    deadline = time.monotonic() + 3
+    while not condition():
+        assert time.monotonic() < deadline
+        app.processEvents()
+        time.sleep(0.002)
+
+
 def test_card_export_uses_its_own_entry_and_enables_open_output(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(settings=_settings(tmp_path), auto_scan=False)
     entry = WallpaperEntry("100", "Export me", tmp_path / "100")
-    output_dir = tmp_path / "exports" / "Export me"
-    calls: list[tuple[WallpaperEntry, ExportOptions]] = []
+    calls = []
 
-    def fake_run_export(passed_entry, options):
-        calls.append((passed_entry, options))
-        return ExportResult(method="direct", output_dir=output_dir)
+    def export(selected, settings, options):
+        calls.append((selected, get_ident()))
+        return ExportResult(method="direct", output_dir=settings.export_root)
 
-    monkeypatch.setattr(window, "_run_export", fake_run_export)
-    monkeypatch.setattr(ui_module.QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(ui_module, "export_wallpaper", export)
     window.entries = [entry]
     window._apply_filter()
-
     window.cards[0].export_button.click()
-
-    assert calls == [(entry, ExportOptions(allow_render_capture=False))]
-    assert window.last_output_dir == output_dir
+    wait_until(app, lambda: window.worker is None)
+    assert calls[0][0] is entry
+    assert calls[0][1] != get_ident()
+    assert window.last_output_dir == window.settings.export_root
     assert window.open_button.isEnabled()
     window.close()
-    app.processEvents()
 
 
 def test_invalid_entry_card_disables_export_but_a_missing_preview_does_not(tmp_path):
@@ -113,38 +120,40 @@ def test_invalid_entry_card_disables_export_but_a_missing_preview_does_not(tmp_p
     app.processEvents()
 
 
-def test_card_export_retries_with_capture_after_user_confirms(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action", ["approve", "cancel", "fail", "close"])
+def test_waiting_for_capture_keeps_gallery_interactive(tmp_path, monkeypatch, action):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(settings=_settings(tmp_path), auto_scan=False)
     entry = WallpaperEntry("100", "Dynamic", tmp_path / "100")
-    output_dir = tmp_path / "exports" / "Dynamic"
-    calls: list[ExportOptions] = []
 
-    def fake_run_export(_entry, options):
-        calls.append(options)
-        if not options.allow_render_capture:
-            raise ExportNeedsRenderCapture("dynamic scene")
-        return ExportResult(method="render", output_dir=output_dir)
+    def export(selected, settings, options):
+        if not options.confirm_render("需要渲染文字层"):
+            raise InterruptedError()
+        if action == "fail":
+            raise RuntimeError("引擎超时")
+        return ExportResult(method="render", output_dir=settings.export_root)
 
-    monkeypatch.setattr(window, "_run_export", fake_run_export)
-    monkeypatch.setattr(
-        ui_module.QMessageBox,
-        "question",
-        lambda *args: QMessageBox.StandardButton.Yes,
-    )
-    monkeypatch.setattr(ui_module.QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(ui_module, "export_wallpaper", export)
     window.entries = [entry]
     window._apply_filter()
-
     window.cards[0].export_button.click()
-
-    assert calls == [
-        ExportOptions(allow_render_capture=False),
-        ExportOptions(allow_render_capture=True),
-    ]
-    assert window.last_output_dir == output_dir
+    wait_until(app, lambda: not window.capture_button.isHidden())
+    window.search_edit.setText("other")
+    assert not window.cards
+    if action == "close":
+        window.close()
+    elif action == "cancel":
+        window.cancel_button.click()
+    else:
+        window.capture_button.click()
+    wait_until(app, lambda: window.worker is None)
+    if action == "approve":
+        assert window.last_output_dir == window.settings.export_root
+    elif action == "fail":
+        assert "引擎超时" in window.export_status.text()
+    else:
+        assert "取消" in window.export_status.text()
     window.close()
-    app.processEvents()
 
 
 def test_status_for_video_entry_is_direct_video(tmp_path):
