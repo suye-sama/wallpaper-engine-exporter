@@ -70,9 +70,18 @@ $PyInstallerArgs = @(
 )
 
 Write-Host "Running PyInstaller..."
-& $Python -m PyInstaller @PyInstallerArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "PyInstaller build failed"
+# Restrict DLL discovery to this Python installation and Windows. Other
+# tools on PATH may ship an incompatible ICU library with the same name.
+$OriginalPath = $env:Path
+$PythonBase = & $Python -c "import sys; print(sys.base_prefix)"
+try {
+    $env:Path = @((Split-Path -Parent $Python), $PythonBase, "$env:SystemRoot\System32", $env:SystemRoot) -join ";"
+    & $Python -m PyInstaller @PyInstallerArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller build failed"
+    }
+} finally {
+    $env:Path = $OriginalPath
 }
 
 if ($OneFile) {

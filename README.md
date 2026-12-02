@@ -1,5 +1,7 @@
 # Wallpaper 原图导出工具
 
+[下载 Windows 单文件版（WallpaperExporter.exe）](https://github.com/suye-sama/wallpaper-engine-exporter/releases/latest/download/WallpaperExporter.exe) · [查看已发布版本](https://github.com/suye-sama/wallpaper-engine-exporter/releases)
+
 这是一个本机 Wallpaper Engine 壁纸浏览和原图导出工具。当前是 Python + PySide6 开发版窗口程序。
 
 它会扫描本机 Steam Workshop 里的 Wallpaper Engine 壁纸，尽量用最直接的方式导出图片：
@@ -67,7 +69,8 @@ cd D:\code_Date\codex_projects\explore
 1. 在主界面的缩略图网格中搜索或浏览壁纸。
 2. 每张卡片都会显示预览、标题、导出方式和 `导出` 按钮。
 3. 点击目标壁纸卡片上的 `导出`，不需要先在列表中选中它。
-4. 如果需要 Wallpaper Engine 抓图，程序会先弹窗问你是否允许。
+4. 如果有无法静态绘制的图层，卡片上方会显示原因。点击「后台抓图」后，工具会在独立的 Windows 桌面中打开渲染窗口，默认等待约 20 秒再连拍。等待期间可以搜索、切换页签、操作其他应用或点击「取消抓图」。
+5. 完成后点击「打开输出」查看结果。每次处理一项壁纸。解包使用临时目录，每次读取当前订阅的场景包。
 
 窗口在常见桌面宽度下一行显示 5 至 6 张预览卡片；窗口变窄时会自动减少列数。
 预览图缺失不会阻止可导出的壁纸执行导出，无法读取 `project.json` 的条目则会显示为不可导出。
@@ -75,7 +78,7 @@ cd D:\code_Date\codex_projects\explore
 导出结果会放到：
 
 ```text
-图片\Wallpaper Engine Exports\导出原图\<壁纸标题>\
+图片\Wallpaper Engine Exports\导出原图\<壁纸标题> [<Workshop ID>]\
 ```
 
 可能生成的文件：
@@ -103,7 +106,7 @@ info.json                        # 导出信息
 导出结果会放到：
 
 ```text
-图片\Wallpaper Engine Exports\视频帧\<壁纸标题>\
+图片\Wallpaper Engine Exports\视频帧\<壁纸标题> [<Workshop ID>]\<提取时间>\
 ```
 
 可能生成的文件：
@@ -112,8 +115,7 @@ info.json                        # 导出信息
 frame_001.png frame_002.png ...   # 按采样顺序命名的帧图片
 ```
 
-帧解码依赖系统解码器（Windows Media Foundation），个别编码（如部分 webm）
-可能无法预览或提取；提取过程中界面保持可操作，单帧 4 秒超时会自动跳过。
+每次提取都保存为独立批次。取消或失败会清理本次临时文件，保留已有截图。工具按照解码帧的时间戳匹配采样点，单个采样点等待超过 4 秒会跳过，结束时显示实际保存和跳过的数量。可预览和提取的视频格式取决于本机 Qt 多媒体后端。
 
 ## 单独使用合成/抓图命令
 
@@ -174,7 +176,7 @@ dist\WallpaperExporter.exe
 ## 当前限制
 
 - 可以打包成 exe，但还没有安装器和自动更新。
-- 扫描和导出当前在窗口进程里执行，处理特别大的壁纸时界面可能短暂等待。
+- Workshop 扫描和缩略图布局在界面线程执行，大型库重新扫描时可能短暂等待。
 - 动态壁纸不存在真正意义上的“原始静态图”时，只能通过 Wallpaper Engine 抓取当前画面。
 
 ## License
