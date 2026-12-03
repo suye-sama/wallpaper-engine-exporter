@@ -5,11 +5,11 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QIODevice, QObject, QSaveFile, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 
-from .paths import frames_folder_for
+from .paths import sanitize_windows_name
 
 FRAME_TIMEOUT_MS = 4000
 MEDIA_LOAD_TIMEOUT_MS = 15_000
@@ -78,6 +78,20 @@ def scaled_size(
     return target_width, scaled_height
 
 
+def timestamped_frame_stem(file_stem: str) -> str:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    return f"{file_stem} - {stamp}"
+
+
+def save_frame_image(image: QImage, path: Path, target_width: int | None) -> bool:
+    if image.isNull():
+        return False
+    if target_width and target_width > 0:
+        image = image.scaledToWidth(target_width, Qt.TransformationMode.SmoothTransformation)
+    output = QSaveFile(str(path))
+    return output.open(QIODevice.OpenModeFlag.WriteOnly) and image.save(output, "PNG") and output.commit()
+
+
 class VideoFrameExtractor(QObject):
     """Extract still frames from a video by seeking with QMediaPlayer.
 
@@ -121,6 +135,8 @@ class VideoFrameExtractor(QObject):
         timestamps: list[int],
         output_dir: Path,
         target_width: int | None = None,
+        *,
+        file_stem: str | None = None,
     ) -> bool:
         """Begin extraction; returns False if already running."""
 
@@ -136,11 +152,10 @@ class VideoFrameExtractor(QObject):
         self._saved = []
         self._target_width = target_width
         self._output_dir = Path(output_dir)
+        self._batch_stem = timestamped_frame_stem(file_stem or sanitize_windows_name(Path(video_path).stem)[:100])
         try:
             self._output_dir.mkdir(parents=True, exist_ok=True)
             self._staging = TemporaryDirectory(prefix=".extract-", dir=self._output_dir)
-            self._batch = Path(self._staging.name) / "frames"
-            self._batch.mkdir()
         except OSError as exc:
             self._fail(f"无法创建截图目录：{exc}")
             return False
@@ -221,13 +236,9 @@ class VideoFrameExtractor(QObject):
         self._advance()
 
     def _save_image(self, image: QImage) -> None:
-        if self._target_width and self._target_width > 0:
-            image = image.scaledToWidth(
-                self._target_width,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        output_path = self._batch / frame_filename(self._index + 1)
-        if not image.save(str(output_path), "PNG"):
+        filename = f"{self._batch_stem} - {frame_filename(self._index + 1)}"
+        output_path = Path(self._staging.name) / filename
+        if not save_frame_image(image, output_path, self._target_width):
             self._fail(f"保存截图失败：{output_path.name}")
             return
         self._saved.append(output_path)
@@ -246,17 +257,18 @@ class VideoFrameExtractor(QObject):
             self._fail("没有解码到对应时间的画面")
             return
 
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        folder = self._output_dir / stamp
+        saved = []
         try:
-            self._batch.rename(folder)
+            for path in self._saved:
+                destination = self._output_dir / path.name
+                if destination.exists():
+                    raise FileExistsError(destination.name)
+                path.rename(destination)
+                saved.append(destination)
         except OSError as exc:
+            for path in saved:
+                path.unlink(missing_ok=True)
             self._fail(f"保存截图批次失败：{exc}")
             return
-        saved = [folder / path.name for path in self._saved]
         self._stop()
         self.finished.emit(saved)
-
-
-def default_output_folder(export_root: Path, title: str) -> Path:
-    return frames_folder_for(export_root, title)

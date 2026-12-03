@@ -27,10 +27,11 @@ def _settings(tmp_path) -> AppSettings:
     )
 
 
-def test_grid_column_count_keeps_six_cards_at_normal_width_and_five_when_narrower():
-    assert grid_column_count(1130) == 6
-    assert grid_column_count(1129) == 5
-    assert grid_column_count(1000) == 5
+def test_grid_column_count_preserves_large_covers_across_window_sizes():
+    assert grid_column_count(1600) == 6
+    assert grid_column_count(1130) == 4
+    assert grid_column_count(992) == 4
+    assert grid_column_count(991) == 3
     assert grid_column_count(179) == 1
 
 
@@ -66,6 +67,26 @@ def test_filter_rebuilds_a_wallpaper_card_for_each_matching_entry(tmp_path):
     assert window.count_label.text() == "2 项"
     window.close()
     app.processEvents()
+
+
+def test_resizing_the_gallery_reflows_existing_cards_with_widescreen_covers(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(settings=_settings(tmp_path), auto_scan=False)
+    window.entries = [WallpaperEntry(str(i), f"Wallpaper {i}", tmp_path) for i in range(8)]
+    window._apply_filter()
+    window.show()
+    app.processEvents()
+    first = window.cards[0]
+    assert window.gallery_layout.itemAtPosition(0, 3).widget() is window.cards[3]
+
+    window.resize(800, 600)
+    app.processEvents()
+    assert window.cards[0] is first
+    assert window.gallery_layout.itemAtPosition(1, 0).widget() is window.cards[3]
+    preview = first.preview_label.size()
+    assert preview.height() == pytest.approx(preview.width() * 9 / 16, abs=1)
+    assert window.gallery_scroll.horizontalScrollBar().maximum() == 0
+    window.close()
 
 
 def wait_until(app, condition):

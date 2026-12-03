@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QSize, Qt, Signal, QThread
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal, QThread
+from PySide6.QtGui import QColor, QImageReader, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -18,6 +20,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
     QStatusBar,
     QTabWidget,
     QVBoxLayout,
@@ -32,14 +36,14 @@ from .indexer import (
     scan_workshop,
 )
 from .settings import AppSettings, load_settings
+from .theme import STYLESHEET, configure_search, ui_icon
 from .video_page import VideoFramePage
 
 
-GRID_CARD_WIDTH = 180
-GRID_CARD_HEIGHT = 218
-GRID_GAP = 10
+GRID_CARD_WIDTH = 236
+GRID_GAP = 16
 MAX_GRID_COLUMNS = 6
-PREVIEW_SIZE = QSize(164, 92)
+PREVIEW_SIZE = QSize(480, 270)
 
 
 def grid_column_count(available_width: int) -> int:
@@ -51,6 +55,56 @@ def grid_column_count(available_width: int) -> int:
     return min(MAX_GRID_COLUMNS, slots)
 
 
+class CoverLabel(QLabel):
+    """Paint the cropped preview with rounded corners, including at fractional screen scales."""
+
+    def __init__(self, path: Path | None, load_cover: Callable[[Path], QPixmap | None]):
+        super().__init__("没有预览" if path is None else "")
+        self.path = path
+        self.load_cover = load_cover
+        self.setAccessibleName(self.text() or "壁纸预览")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        bounds = QRectF(self.rect())
+        clip = QPainterPath()
+        clip.addRoundedRect(bounds, 11, 11)
+        painter.setClipPath(clip)
+        preview = self.load_cover(self.path) if self.path is not None else None
+        if preview is not None:
+            painter.drawPixmap(bounds, preview, QRectF(preview.rect()))
+            return
+        painter.fillRect(bounds, QColor("#e6edf7"))
+        painter.setPen(QColor("#556c88"))
+        icon_rect = self.rect()
+        icon_rect.setSize(QSize(28, 28))
+        icon_rect.moveCenter(self.rect().center())
+        icon_rect.translate(0, -10)
+        ui_icon("image", "#617c9f").paint(painter, icon_rect)
+        painter.drawText(self.rect().translated(0, 17), Qt.AlignmentFlag.AlignCenter, self.text() or "预览不可读")
+
+
+def load_cover(path: Path) -> QPixmap | None:
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    # Decode a bounded image even for unusually wide or tall Workshop previews.
+    if reader.size().isValid():
+        reader.setScaledSize(reader.size().scaled(720, 720, Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    if image.isNull():
+        return None
+    crop = PREVIEW_SIZE.scaled(image.size(), Qt.AspectRatioMode.KeepAspectRatio)
+    x = (image.width() - crop.width()) // 2
+    y = (image.height() - crop.height()) // 2
+    cover = image.copy(x, y, max(1, crop.width()), max(1, crop.height()))
+    return QPixmap.fromImage(cover.scaled(
+        PREVIEW_SIZE, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+    ))
+
+
 class WallpaperCard(QFrame):
     export_requested = Signal(object)
 
@@ -58,47 +112,63 @@ class WallpaperCard(QFrame):
         self,
         entry: WallpaperEntry,
         status: str,
-        preview: QPixmap | None,
-        preview_message: str,
+        load_preview: Callable[[Path], QPixmap | None],
     ) -> None:
         super().__init__()
         self.entry = entry
         self.setObjectName("wallpaperCard")
-        self.setFixedSize(GRID_CARD_WIDTH, GRID_CARD_HEIGHT)
         self.setToolTip(f"{entry.title}\nID: {entry.workshop_id}\n{entry.root}")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(7, 7, 7, 10)
+        layout.setSpacing(0)
 
-        self.preview_label = QLabel(preview_message)
-        self.preview_label.setObjectName("cardPreview")
-        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setFixedSize(PREVIEW_SIZE)
-        if preview is not None:
-            self.preview_label.setText("")
-            self.preview_label.setPixmap(preview)
+        self.preview_label = CoverLabel(entry.preview_path, load_preview)
         layout.addWidget(self.preview_label)
 
+        details = QHBoxLayout()
+        details.setContentsMargins(6, 9, 4, 0)
+        details.setSpacing(8)
+        labels = QVBoxLayout()
+        labels.setSpacing(2)
         self.title_label = QLabel(entry.title)
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.title_label.setObjectName("cardTitle")
-        self.title_label.setWordWrap(True)
-        self.title_label.setFixedHeight(36)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.title_label.setToolTip(entry.title)
-        layout.addWidget(self.title_label)
+        self.title_label.installEventFilter(self)
+        labels.addWidget(self.title_label)
 
         self.status_label = QLabel(status)
         self.status_label.setObjectName("cardStatus")
-        self.status_label.setFixedHeight(20)
-        layout.addWidget(self.status_label)
+        self.status_label.setProperty("invalid", bool(entry.error))
+        labels.addWidget(self.status_label)
+        details.addLayout(labels, 1)
 
         self.export_button = QPushButton("导出")
         self.export_button.setObjectName("cardExport")
+        self.export_button.setAccessibleName(f"导出 {entry.title}")
+        self.export_button.setIcon(ui_icon("export", "#154c96"))
+        self.export_button.setIconSize(QSize(15, 15))
+        self.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_button.setEnabled(not bool(entry.error))
         self.export_button.clicked.connect(
             lambda: self.export_requested.emit(self.entry)
         )
-        layout.addWidget(self.export_button)
+        details.addWidget(self.export_button)
+        layout.addLayout(details)
+
+    def set_card_width(self, width: int) -> None:
+        self.setFixedWidth(width)
+        self.preview_label.setFixedHeight(round((width - 16) * 9 / 16))
+        self.setFixedHeight(self.sizeHint().height())
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.title_label and event.type() == QEvent.Type.Resize:
+            self.title_label.setText(self.title_label.fontMetrics().elidedText(
+                self.entry.title, Qt.TextElideMode.ElideRight, event.size().width()
+            ))
+        return super().eventFilter(watched, event)
 
 
 class ExportWorker(QThread):
@@ -151,7 +221,8 @@ class MainWindow(QMainWindow):
         self._close_after_export = False
         self.cards: list[WallpaperCard] = []
         self._grid_columns = 0
-        self._preview_cache: dict[tuple[Path, int, int], QPixmap | None] = {}
+        self._card_width = 0
+        self._load_cover = lru_cache(maxsize=96)(load_cover)
 
         self.setWindowTitle("Wallpaper 原图导出")
         self.resize(1180, 760)
@@ -160,43 +231,80 @@ class MainWindow(QMainWindow):
 
         if auto_scan:
             self.scan_now()
+        else:
+            self._apply_filter()
 
     def _build_ui(self) -> None:
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_gallery_page(), "壁纸导出")
+        self.tabs.setObjectName("workspace")
+        self.tabs.setIconSize(QSize(18, 18))
+        self.tabs.tabBar().setDrawBase(False)
+
+        brand = QWidget()
+        brand_row = QHBoxLayout(brand)
+        brand_row.setContentsMargins(26, 10, 29, 10)
+        brand_row.setSpacing(10)
+        mark = QLabel()
+        mark.setObjectName("brandMark")
+        mark.setFixedSize(36, 36)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setPixmap(ui_icon("gallery", "#0b57d0").pixmap(QSize(23, 23), self.devicePixelRatioF()))
+        brand_row.addWidget(mark)
+        name = QLabel("Wallpaper")
+        name.setObjectName("appName")
+        brand_row.addWidget(name)
+        self.tabs.setCornerWidget(brand, Qt.Corner.TopLeftCorner)
+        self.setWindowIcon(ui_icon("gallery", "#0b57d0"))
+
+        self.tabs.addTab(self._build_gallery_page(), ui_icon("gallery"), "壁纸导出")
         self.video_page = VideoFramePage()
-        self.tabs.addTab(self.video_page, "视频帧截图")
+        self.tabs.addTab(self.video_page, ui_icon("video"), "视频帧截图")
         self.setCentralWidget(self.tabs)
 
         self.setStatusBar(QStatusBar())
 
     def _build_gallery_page(self) -> QWidget:
         root = QWidget()
+        root.setObjectName("galleryPage")
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(14, 14, 14, 10)
-        outer.setSpacing(10)
+        outer.setContentsMargins(26, 22, 26, 0)
+        outer.setSpacing(14)
 
         toolbar = QHBoxLayout()
+        toolbar.setSpacing(10)
+        heading = QLabel("壁纸库")
+        heading.setObjectName("pageTitle")
+        toolbar.addWidget(heading)
+        self.count_label = QLabel("0 项")
+        self.count_label.setObjectName("itemCount")
+        toolbar.addWidget(self.count_label)
+        toolbar.addStretch(1)
+
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("搜索标题或 ID")
+        configure_search(self.search_edit)
+        self.search_edit.setMaximumWidth(360)
+        self.search_edit.setMinimumWidth(130)
         self.search_edit.textChanged.connect(self._apply_filter)
-        toolbar.addWidget(self.search_edit, 1)
-
-        self.count_label = QLabel("0 项")
-        self.count_label.setObjectName("muted")
-        toolbar.addWidget(self.count_label)
+        toolbar.addWidget(self.search_edit, 3)
 
         rescan_button = QPushButton("重新扫描")
+        rescan_button.setIcon(ui_icon("refresh"))
         rescan_button.clicked.connect(self.scan_now)
         toolbar.addWidget(rescan_button)
 
         self.open_button = QPushButton("打开输出")
+        self.open_button.setIcon(ui_icon("folder"))
         self.open_button.clicked.connect(self.open_last_output)
         self.open_button.setEnabled(False)
         toolbar.addWidget(self.open_button)
         outer.addLayout(toolbar)
 
-        actions = QHBoxLayout()
+        self.feedback = QFrame()
+        self.feedback.setObjectName("exportFeedback")
+        self.feedback.hide()
+        actions = QHBoxLayout(self.feedback)
+        actions.setContentsMargins(14, 7, 10, 7)
         self.export_status = QLabel()
         self.export_status.setTextFormat(Qt.TextFormat.PlainText)
         self.export_status.setWordWrap(True)
@@ -204,177 +312,63 @@ class MainWindow(QMainWindow):
         self.export_status.hide()
         actions.addWidget(self.export_status, 1)
         self.capture_button = QPushButton("后台抓图")
+        self.capture_button.setObjectName("primaryAction")
         self.capture_button.clicked.connect(self._approve_capture)
         self.cancel_button = QPushButton("取消抓图")
         self.cancel_button.clicked.connect(self._cancel_capture)
         for button in (self.capture_button, self.cancel_button):
             button.hide()
             actions.addWidget(button)
-        outer.addLayout(actions)
+        outer.addWidget(self.feedback)
 
+        self.gallery_stack = QStackedWidget()
+        self.gallery_stack.setObjectName("galleryStack")
         self.gallery_scroll = QScrollArea()
         self.gallery_scroll.setObjectName("galleryScroll")
+        self.gallery_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.gallery_scroll.setWidgetResizable(True)
+        self.gallery_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.gallery = QWidget()
         self.gallery.setObjectName("gallery")
         self.gallery_layout = QGridLayout(self.gallery)
-        self.gallery_layout.setContentsMargins(0, 0, 0, 0)
+        self.gallery_layout.setContentsMargins(0, 0, 0, 4)
         self.gallery_layout.setHorizontalSpacing(GRID_GAP)
         self.gallery_layout.setVerticalSpacing(GRID_GAP)
         self.gallery_layout.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
         self.gallery_scroll.setWidget(self.gallery)
-        outer.addWidget(self.gallery_scroll, 1)
+        self.gallery_scroll.viewport().installEventFilter(self)
+        self.gallery_stack.addWidget(self.gallery_scroll)
+
+        empty = QWidget()
+        empty.setObjectName("galleryEmpty")
+        empty_layout = QVBoxLayout(empty)
+        empty_layout.setSpacing(10)
+        empty_layout.addStretch(1)
+        self.empty_icon = QLabel()
+        self.empty_icon.setObjectName("emptyIcon")
+        self.empty_icon.setFixedSize(58, 58)
+        self.empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.empty_title = QLabel()
+        self.empty_title.setObjectName("emptyTitle")
+        empty_layout.addWidget(self.empty_title, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.empty_hint = QLabel()
+        self.empty_hint.setObjectName("emptyHint")
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_hint)
+        empty_layout.addStretch(1)
+        self.gallery_stack.addWidget(empty)
+        outer.addWidget(self.gallery_stack, 1)
         return root
 
     def _apply_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget {
-                background: #f6f7f9;
-                color: #1f2937;
-                font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
-                font-size: 13px;
-            }
-            QLineEdit {
-                background: #ffffff;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                padding: 7px 9px;
-            }
-            QPushButton {
-                background: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 7px 12px;
-            }
-            QPushButton:hover {
-                border-color: #2f6fed;
-            }
-            QPushButton:pressed {
-                background: #eaf1ff;
-            }
-            QPushButton:disabled {
-                color: #9ca3af;
-                background: #f3f4f6;
-            }
-            QScrollArea#galleryScroll {
-                border: none;
-                background: transparent;
-            }
-            QWidget#gallery {
-                background: transparent;
-            }
-            QFrame#wallpaperCard {
-                background: #ffffff;
-                border: 1px solid #dfe3ea;
-                border-radius: 6px;
-            }
-            QFrame#wallpaperCard:hover {
-                border-color: #2f6fed;
-            }
-            QLabel#cardPreview {
-                background: #111827;
-                color: #e5e7eb;
-                border-radius: 4px;
-            }
-            QLabel#cardTitle {
-                color: #1f2937;
-                font-weight: 600;
-            }
-            QLabel#cardStatus, QLabel#muted {
-                color: #64748b;
-            }
-            QPushButton#cardExport {
-                background: #2f6fed;
-                border-color: #2f6fed;
-                color: #ffffff;
-            }
-            QPushButton#cardExport:hover {
-                background: #245bd0;
-                border-color: #245bd0;
-            }
-            QPushButton#extractButton {
-                background: #2f6fed;
-                border-color: #2f6fed;
-                color: #ffffff;
-            }
-            QPushButton#extractButton:hover {
-                background: #245bd0;
-                border-color: #245bd0;
-            }
-            QPushButton#extractButton:disabled {
-                color: #f3f4f6;
-                background: #9db8f5;
-                border-color: #9db8f5;
-            }
-            QTabWidget::pane {
-                border: none;
-            }
-            QTabBar::tab {
-                background: transparent;
-                padding: 8px 18px;
-            }
-            QTabBar::tab:selected {
-                color: #2f6fed;
-                font-weight: 600;
-                border-bottom: 2px solid #2f6fed;
-            }
-            QListWidget {
-                background: #ffffff;
-                border: 1px solid #dfe3ea;
-                border-radius: 6px;
-            }
-            QListWidget::item {
-                padding: 6px;
-                border-radius: 4px;
-            }
-            QListWidget::item:selected {
-                background: #eaf1ff;
-                color: #1f2937;
-            }
-            QGroupBox {
-                border: 1px solid #dfe3ea;
-                border-radius: 6px;
-                margin-top: 10px;
-                padding: 8px 8px 8px 8px;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 10px;
-                padding: 0 4px;
-                color: #64748b;
-            }
-            QWidget#videoSurface {
-                background: #111827;
-                border-radius: 4px;
-            }
-            QLabel#videoPoster {
-                background: #111827;
-                color: #e5e7eb;
-                border-radius: 4px;
-            }
-            QSlider::groove:horizontal {
-                height: 5px;
-                background: #d1d5db;
-                border-radius: 2px;
-            }
-            QSlider::sub-page:horizontal {
-                background: #2f6fed;
-                border-radius: 2px;
-            }
-            QSlider::handle:horizontal {
-                background: #ffffff;
-                border: 1px solid #2f6fed;
-                width: 12px;
-                margin: -5px 0;
-                border-radius: 5px;
-            }
-            """
-        )
+        self.setStyleSheet(STYLESHEET)
 
     def scan_now(self) -> None:
+        self._load_cover.cache_clear()
         if self._auto_discover_paths:
             self.settings = load_settings()
         assert self.settings is not None
@@ -415,6 +409,17 @@ class MainWindow(QMainWindow):
             or text in entry.workshop_id.lower()
         ]
         self.count_label.setText(f"{len(self.filtered_entries)} 项")
+        if not self.filtered_entries:
+            self.empty_icon.setPixmap(ui_icon("search" if text else "gallery", "#41688f").pixmap(
+                QSize(28, 28), self.devicePixelRatioF()
+            ))
+            self.empty_title.setText("没有匹配的壁纸" if text else "还没有找到壁纸")
+            self.empty_hint.setText(
+                "试试其他标题或 Workshop ID，或清空搜索查看全部壁纸。"
+                if text else "在 Steam 中下载订阅的壁纸后，点击「重新扫描」。"
+            )
+        self.gallery_stack.setCurrentIndex(0 if self.filtered_entries else 1)
+        self.gallery_scroll.verticalScrollBar().setValue(0)
         self._rebuild_grid()
 
     def _clear_grid(self) -> None:
@@ -422,59 +427,41 @@ class MainWindow(QMainWindow):
             item = self.gallery_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         self.cards = []
 
-    def _preview_for_entry(self, entry: WallpaperEntry) -> tuple[QPixmap | None, str]:
-        path = entry.preview_path
-        if path is None or not path.is_file():
-            return None, "没有预览"
-
-        key = (path, PREVIEW_SIZE.width(), PREVIEW_SIZE.height())
-        if key not in self._preview_cache:
-            source = QPixmap(str(path))
-            self._preview_cache[key] = (
-                None
-                if source.isNull()
-                else source.scaled(
-                    PREVIEW_SIZE,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-
-        preview = self._preview_cache[key]
-        return (preview, "") if preview is not None else (None, "预览不可读")
-
     def _rebuild_grid(self) -> None:
-        columns = grid_column_count(self.gallery_scroll.viewport().width())
-        self._grid_columns = columns
         self._clear_grid()
-        for index, entry in enumerate(self.filtered_entries):
-            preview, preview_message = self._preview_for_entry(entry)
+        for entry in self.filtered_entries:
             card = WallpaperCard(
                 entry,
                 _status_for_entry(entry),
-                preview,
-                preview_message,
+                self._load_cover,
             )
             if self.worker is not None:
                 card.export_button.setEnabled(False)
             card.export_requested.connect(self.export_entry)
             self.cards.append(card)
-            self.gallery_layout.addWidget(card, index // columns, index % columns)
+        self._layout_cards(self.gallery_scroll.viewport().width(), rebuild=True)
 
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        self._rebuild_grid()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        if not hasattr(self, "gallery_scroll"):
+    def _layout_cards(self, available: int, *, rebuild: bool = False) -> None:
+        columns = grid_column_count(available)
+        width = max(1, (available - (columns - 1) * GRID_GAP) // columns)
+        if not rebuild and width == self._card_width and columns == self._grid_columns:
             return
-        columns = grid_column_count(self.gallery_scroll.viewport().width())
-        if columns != self._grid_columns:
-            self._rebuild_grid()
+        move_cards = rebuild or columns != self._grid_columns
+        self._grid_columns = columns
+        self._card_width = width
+        for index, card in enumerate(self.cards):
+            card.set_card_width(width)
+            if move_cards:
+                self.gallery_layout.addWidget(card, index // columns, index % columns)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Resize and watched is self.gallery_scroll.viewport():
+            self._layout_cards(event.size().width())
+        return super().eventFilter(watched, event)
 
     def export_entry(self, entry: WallpaperEntry) -> None:
         if self.worker is not None or self.settings is None:
@@ -486,6 +473,7 @@ class MainWindow(QMainWindow):
             card.export_button.setEnabled(False)
         self.export_status.setText(f"正在导出「{entry.title}」…")
         self.export_status.show()
+        self.feedback.show()
         self.worker.start()
 
     def _ask_for_capture(self, reason: str) -> None:

@@ -34,10 +34,11 @@ def test_export_wallpaper_copies_direct_image_and_writes_info(tmp_path):
 
     result = export_wallpaper(entry, make_settings(tmp_path), ExportOptions())
 
-    output_dir = tmp_path / "exports" / "导出原图" / "A_B [1]"
-    info = json.loads((output_dir / "info.json").read_text(encoding="utf-8"))
+    output_dir = tmp_path / "exports" / "导出原图"
+    info = json.loads((output_dir / "A_B [1] - 信息.json").read_text(encoding="utf-8"))
     assert result.method == "direct"
-    assert (output_dir / "original.png").read_bytes() == b"png"
+    assert result.output_dir == output_dir
+    assert (output_dir / "A_B [1].png").read_bytes() == b"png"
     assert info["workshop_id"] == "1"
     assert info["method"] == "direct"
 
@@ -55,17 +56,14 @@ def test_export_wallpaper_copies_direct_video_and_writes_info(tmp_path):
 
     result = export_wallpaper(entry, make_settings(tmp_path), ExportOptions())
 
-    output_dir = (
-        tmp_path
-        / "exports"
-        / "导出原图"
-        / "Silvervale Summer 2025 [4K-60FPS] [3611760129]"
-    )
-    info = json.loads((output_dir / "info.json").read_text(encoding="utf-8"))
+    output_dir = tmp_path / "exports" / "导出视频"
+    stem = "Silvervale Summer 2025 [4K-60FPS] [3611760129]"
+    info = json.loads((output_dir / f"{stem} - 信息.json").read_text(encoding="utf-8"))
     assert result.method == "direct"
-    assert (output_dir / "original.mp4").read_bytes() == b"mp4"
+    assert result.output_dir == output_dir
+    assert (output_dir / f"{stem}.mp4").read_bytes() == b"mp4"
     assert info["workshop_id"] == "3611760129"
-    assert info["files"]["original"].endswith("original.mp4")
+    assert info["files"]["original"].endswith(f"{stem}.mp4")
 
 
 def test_export_wallpaper_requires_confirmation_for_render_scene(tmp_path, monkeypatch):
@@ -124,7 +122,7 @@ def test_export_wallpaper_renders_burst_candidates_when_allowed(tmp_path, monkey
 
     def fake_compose_auto(input_path, output_path, **kwargs):
         calls.append((input_path, output_path, kwargs))
-        second = output_path.with_name("render_02.png")
+        second = output_path.with_stem(f"{output_path.stem}_02")
         output_path.write_bytes(b"frame1")
         second.write_bytes(b"frame2")
         return {
@@ -144,8 +142,9 @@ def test_export_wallpaper_renders_burst_candidates_when_allowed(tmp_path, monkey
     assert result.method == "render"
     assert calls[0][2]["capture_count"] == 5
     assert calls[0][2]["capture_interval"] == 0.3
-    assert result.files["render"].name == "render.png"
-    assert result.files["render_02"].name == "render_02.png"
+    assert result.output_dir == tmp_path / "exports" / "导出原图"
+    assert result.files["render"].name == "Render [2] - 抓图.png"
+    assert result.files["render_02"].name == "Render [2] - 抓图_02.png"
 
 
 def test_export_wallpaper_extracts_scene_pkg_before_composing(tmp_path, monkeypatch):
