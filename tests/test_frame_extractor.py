@@ -6,7 +6,6 @@ from wallpaper_exporter.frame_extractor import (
     frame_filename,
     scaled_size,
 )
-from wallpaper_exporter.paths import frames_folder_for
 
 
 def test_compute_timestamps_spreads_frames_from_start():
@@ -75,13 +74,6 @@ def test_scaled_size_rejects_invalid_frame_size():
         scaled_size((0, 100), 1920)
     with pytest.raises(ValueError):
         scaled_size((100, 0), 1920)
-
-
-def test_frames_folder_for_sanitizes_title(tmp_path):
-    folder = frames_folder_for(tmp_path, 'My/Video: "Cool"')
-
-    assert folder == tmp_path / "视频帧" / "My_Video_ _Cool_"
-    assert folder.name != "My/Video: \"Cool\""
 
 
 def test_clear_old_frames_removes_only_frame_pngs(tmp_path):

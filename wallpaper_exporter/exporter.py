@@ -15,8 +15,8 @@ from typing import Any
 from .wallpaper_engine.compose_we_auto import analyze_scene, compose_auto
 
 from .wallpaper_engine.compose_we_static import EmptyComposition
-from .indexer import DIRECT_MEDIA_SUFFIXES, WallpaperEntry
-from .paths import export_folder_for
+from .indexer import DIRECT_MEDIA_SUFFIXES, DIRECT_VIDEO_SUFFIXES, WallpaperEntry
+from .paths import export_folder_for, wallpaper_file_stem
 from .settings import AppSettings
 
 
@@ -46,15 +46,18 @@ class ExportNeedsRenderCapture(RuntimeError):
 def export_wallpaper(
     entry: WallpaperEntry, settings: AppSettings, options: ExportOptions
 ) -> ExportResult:
-    output_dir = export_folder_for(settings.export_root, entry.title, entry.workshop_id)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = wallpaper_file_stem(entry.title, entry.workshop_id)
     if _is_direct_media(entry.main_file):
-        return _export_direct_media(entry, output_dir)
+        suffix = entry.main_file.suffix.lower()
+        output_dir = export_folder_for(settings.export_root, video=suffix in DIRECT_VIDEO_SUFFIXES)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        return _export_direct_media(entry, output_dir, stem, suffix)
 
     scene_root = _scene_root_for(entry)
     if scene_root is None:
         raise RuntimeError(f"找不到可导出的媒体或场景：{entry.title}")
 
+    output_dir = export_folder_for(settings.export_root)
     with ExitStack() as cleanup:
         package = _scene_pkg_for(entry, scene_root)
         if package.is_file():
@@ -66,7 +69,8 @@ def export_wallpaper(
         analysis = analyze_scene(scene_root)
         reason = "；".join(analysis.reasons)
         if analysis.method == "static":
-            output_path = output_dir / "composite.png"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            output_path = output_dir / f"{stem} - 合成.png"
             try:
                 result = compose_auto(scene_root, output_path, force="static", fallback_to_render=False)
             except EmptyComposition as exc:
@@ -74,7 +78,7 @@ def export_wallpaper(
             else:
                 if "summary" in result and package.is_file():
                     result["summary"]["input"] = str(package)
-                return _finish_scene_export(entry, output_dir, "static", output_path, result)
+                return _finish_scene_export(entry, output_dir, stem, "static", output_path, result)
 
         if not options.allow_render_capture:
             if options.confirm_render is None:
@@ -83,12 +87,14 @@ def export_wallpaper(
                 raise InterruptedError("已取消抓图")
 
         # Publish only after all candidate frames were captured successfully.
+        output_dir.mkdir(parents=True, exist_ok=True)
         staging = Path(cleanup.enter_context(TemporaryDirectory(dir=output_dir)))
+        output_path = output_dir / f"{stem} - 抓图.png"
         render_input = entry.root / "project.json"
         if not render_input.is_file():
             render_input = package if package.is_file() else scene_root
         result = compose_auto(
-            scene_root, staging / "render.png", render_input=render_input, force="render",
+            scene_root, staging / output_path.name, render_input=render_input, force="render",
             width=options.width, height=options.height, wallpaper_exe=settings.wallpaper_exe,
             capture_count=options.render_capture_count,
             capture_interval=options.render_capture_interval, background=True,
@@ -104,28 +110,29 @@ def export_wallpaper(
             captured.replace(dest)
             destinations.append(str(dest))
         summary["outputs"] = destinations
-        output_path = output_dir / "render.png"
         summary["output"] = result["output"] = str(output_path)
-        return _finish_scene_export(entry, output_dir, "render", output_path, result)
+        return _finish_scene_export(entry, output_dir, stem, "render", output_path, result)
 
 
 def _finish_scene_export(
-    entry: WallpaperEntry, output_dir: Path, method: str, output_path: Path,
+    entry: WallpaperEntry, output_dir: Path, stem: str, method: str, output_path: Path,
     result: dict[str, Any],
 ) -> ExportResult:
     files = _render_files(method, output_path, result)
-    _copy_preview(entry, output_dir, files)
-    _write_info(entry, output_dir, method, files, result)
+    _copy_preview(entry, output_dir, stem, files)
+    _write_info(entry, output_dir, stem, method, files, result)
     return ExportResult(method=method, output_dir=output_dir, files=files)
 
 
-def _export_direct_media(entry: WallpaperEntry, output_dir: Path) -> ExportResult:
+def _export_direct_media(
+    entry: WallpaperEntry, output_dir: Path, stem: str, suffix: str,
+) -> ExportResult:
     assert entry.main_file is not None
-    output_path = output_dir / f"original{entry.main_file.suffix.lower()}"
+    output_path = output_dir / f"{stem}{suffix}"
     shutil.copy2(entry.main_file, output_path)
     files = {"original": output_path}
-    _copy_preview(entry, output_dir, files)
-    _write_info(entry, output_dir, "direct", files, {})
+    _copy_preview(entry, output_dir, stem, files)
+    _write_info(entry, output_dir, stem, "direct", files, {})
     return ExportResult(method="direct", output_dir=output_dir, files=files)
 
 
@@ -191,11 +198,11 @@ def extract_scene_pkg(scene_pkg: Path, destination: Path, repkg_path: Path) -> N
 
 
 def _copy_preview(
-    entry: WallpaperEntry, output_dir: Path, files: dict[str, Path]
+    entry: WallpaperEntry, output_dir: Path, stem: str, files: dict[str, Path]
 ) -> None:
     if not entry.preview_path or not entry.preview_path.exists():
         return
-    preview_path = output_dir / f"preview{entry.preview_path.suffix.lower()}"
+    preview_path = output_dir / f"{stem} - 预览{entry.preview_path.suffix.lower()}"
     shutil.copy2(entry.preview_path, preview_path)
     files["preview"] = preview_path
 
@@ -203,11 +210,12 @@ def _copy_preview(
 def _write_info(
     entry: WallpaperEntry,
     output_dir: Path,
+    stem: str,
     method: str,
     files: dict[str, Path],
     detail: dict[str, Any],
 ) -> None:
-    info_path = output_dir / "info.json"
+    info_path = output_dir / f"{stem} - 信息.json"
     payload = {
         "title": entry.title,
         "workshop_id": entry.workshop_id,
