@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -36,7 +37,7 @@ from .indexer import (
     scan_workshop,
 )
 from .settings import AppSettings, load_settings
-from .theme import STYLESHEET, configure_search, ui_icon
+from .theme import STYLESHEET, configure_search, entry_context_menu, ui_icon
 from .video_page import VideoFramePage
 
 
@@ -107,6 +108,7 @@ def load_cover(path: Path) -> QPixmap | None:
 
 class WallpaperCard(QFrame):
     export_requested = Signal(object)
+    open_folder_requested = Signal(object)
 
     def __init__(
         self,
@@ -118,6 +120,8 @@ class WallpaperCard(QFrame):
         self.entry = entry
         self.setObjectName("wallpaperCard")
         self.setToolTip(f"{entry.title}\nID: {entry.workshop_id}\n{entry.root}")
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(7, 7, 7, 10)
@@ -145,18 +149,39 @@ class WallpaperCard(QFrame):
         labels.addWidget(self.status_label)
         details.addLayout(labels, 1)
 
-        self.export_button = QPushButton("导出")
-        self.export_button.setObjectName("cardExport")
-        self.export_button.setAccessibleName(f"导出 {entry.title}")
-        self.export_button.setIcon(ui_icon("export", "#154c96"))
-        self.export_button.setIconSize(QSize(15, 15))
-        self.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.export_button.setEnabled(not bool(entry.error))
-        self.export_button.clicked.connect(
-            lambda: self.export_requested.emit(self.entry)
-        )
+        if entry.error:
+            self.export_button = QPushButton("打开目录")
+            self.export_button.setObjectName("cardExport")
+            self.export_button.setAccessibleName(f"打开目录 {entry.title}")
+            self.export_button.setToolTip("打开所在文件夹以检查或手动删除")
+            self.export_button.setIcon(ui_icon("folder", "#154c96"))
+            self.export_button.setIconSize(QSize(15, 15))
+            self.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.export_button.clicked.connect(
+                lambda: self.open_folder_requested.emit(self.entry)
+            )
+        else:
+            self.export_button = QPushButton("导出")
+            self.export_button.setObjectName("cardExport")
+            self.export_button.setAccessibleName(f"导出 {entry.title}")
+            self.export_button.setIcon(ui_icon("export", "#154c96"))
+            self.export_button.setIconSize(QSize(15, 15))
+            self.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.export_button.clicked.connect(
+                lambda: self.export_requested.emit(self.entry)
+            )
         details.addWidget(self.export_button)
         layout.addLayout(details)
+
+    def _build_context_menu(self) -> QMenu:
+        return entry_context_menu(
+            self,
+            self.entry.workshop_id,
+            lambda: self.open_folder_requested.emit(self.entry),
+        )
+
+    def _show_context_menu(self, pos) -> None:
+        self._build_context_menu().exec(self.mapToGlobal(pos))
 
     def set_card_width(self, width: int) -> None:
         self.setFixedWidth(width)
@@ -439,9 +464,10 @@ class MainWindow(QMainWindow):
                 _status_for_entry(entry),
                 self._load_cover,
             )
-            if self.worker is not None:
+            if self.worker is not None and not card.entry.error:
                 card.export_button.setEnabled(False)
             card.export_requested.connect(self.export_entry)
+            card.open_folder_requested.connect(self.open_entry_folder)
             self.cards.append(card)
         self._layout_cards(self.gallery_scroll.viewport().width(), rebuild=True)
 
@@ -470,7 +496,8 @@ class MainWindow(QMainWindow):
         self.worker.confirmation_needed.connect(self._ask_for_capture)
         self.worker.finished.connect(self._export_finished)
         for card in self.cards:
-            card.export_button.setEnabled(False)
+            if not card.entry.error:
+                card.export_button.setEnabled(False)
         self.export_status.setText(f"正在导出「{entry.title}」…")
         self.export_status.show()
         self.feedback.show()
@@ -506,7 +533,8 @@ class MainWindow(QMainWindow):
         self.cancel_button.hide()
         self.capture_button.hide()
         for card in self.cards:
-            card.export_button.setEnabled(not bool(card.entry.error))
+            if not card.entry.error:
+                card.export_button.setEnabled(True)
         if worker.result is not None:
             self.last_output_dir = worker.result.output_dir
             self.open_button.setEnabled(True)
@@ -524,6 +552,12 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         super().closeEvent(event)
+
+    def open_entry_folder(self, entry: WallpaperEntry) -> None:
+        if not entry.root.exists():
+            self.statusBar().showMessage(f"文件夹不存在：{entry.root}", 5000)
+            return
+        os.startfile(entry.root)
 
     def open_last_output(self) -> None:
         if not self.last_output_dir:

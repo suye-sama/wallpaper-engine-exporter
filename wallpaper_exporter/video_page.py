@@ -8,6 +8,7 @@ from PySide6.QtGui import QIcon, QPixmap, QTransform
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QVideoFrame
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -33,7 +35,7 @@ from .frame_extractor import (
 from .indexer import DIRECT_VIDEO_SUFFIXES, WallpaperEntry
 from .paths import export_folder_for, wallpaper_file_stem
 from .settings import AppSettings
-from .theme import configure_search, ui_icon
+from .theme import configure_search, entry_context_menu, ui_icon
 
 LIST_ICON_SIZE = QSize(72, 40)
 PREROLL_MS = 250
@@ -210,6 +212,8 @@ class VideoFramePage(QWidget):
         self.video_list.setSpacing(2)
         self.video_list.setIconSize(LIST_ICON_SIZE)
         self.video_list.setUniformItemSizes(True)
+        self.video_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.video_list.customContextMenuRequested.connect(self._show_list_context_menu)
         self.video_list.currentRowChanged.connect(self._on_current_row_changed)
         layout.addWidget(self.video_list, 1)
 
@@ -626,6 +630,29 @@ class VideoFramePage(QWidget):
         self._last_output_dir = output_dir
         self.open_button.setEnabled(True)
         self.result_label.setText(f"已保存 {output_path.name}")
+
+    def _build_list_context_menu(self, entry: WallpaperEntry) -> QMenu:
+        return entry_context_menu(
+            self,
+            entry.workshop_id,
+            lambda: self.open_entry_folder(entry),
+        )
+
+    def _show_list_context_menu(self, pos) -> None:
+        item = self.video_list.itemAt(pos)
+        if item is None:
+            return
+        row = self.video_list.row(item)
+        if 0 <= row < len(self.filtered_entries):
+            self._build_list_context_menu(self.filtered_entries[row]).exec(
+                self.video_list.viewport().mapToGlobal(pos)
+            )
+
+    def open_entry_folder(self, entry: WallpaperEntry) -> None:
+        if not entry.root.exists():
+            self.result_label.setText(f"文件夹不存在：{entry.root}")
+            return
+        os.startfile(entry.root)
 
     def open_last_output(self) -> None:
         if self._last_output_dir:

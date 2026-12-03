@@ -5,8 +5,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoFrameFormat
-from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QApplication, QSizePolicy
 
+from wallpaper_exporter import video_page as video_page_module
 from wallpaper_exporter.indexer import WallpaperEntry
 from wallpaper_exporter.settings import AppSettings
 from wallpaper_exporter.video_page import VideoFramePage, format_time, video_entries
@@ -370,3 +371,26 @@ def test_preview_area_size_policy_allows_shrinking(tmp_path):
         page.poster_label.sizePolicy().verticalPolicy()
         == QSizePolicy.Policy.Ignored
     )
+
+
+def test_video_list_context_menu_opens_folder_and_copies_workshop_id(tmp_path, monkeypatch):
+    page = _page()
+    entry = _video_entry(tmp_path, "100", "Beach loop")
+    missing = WallpaperEntry("200", "Missing", tmp_path / "missing")
+    opened: list[Path] = []
+    monkeypatch.setattr(video_page_module.os, "startfile", lambda path: opened.append(Path(path)), raising=False)
+
+    menu = page._build_list_context_menu(entry)
+    actions = {action.text(): action for action in menu.actions()}
+    assert {"打开所在文件夹", "复制 Workshop ID"} <= actions.keys()
+
+    actions["打开所在文件夹"].trigger()
+    assert opened == [entry.root]
+
+    QApplication.clipboard().clear()
+    actions["复制 Workshop ID"].trigger()
+    assert QApplication.clipboard().text() == "100"
+
+    page.open_entry_folder(missing)
+    assert opened == [entry.root]
+    assert "不存在" in page.result_label.text()

@@ -119,24 +119,65 @@ def test_card_export_uses_its_own_entry_and_enables_open_output(tmp_path, monkey
     window.close()
 
 
-def test_invalid_entry_card_disables_export_but_a_missing_preview_does_not(tmp_path):
+def test_invalid_entry_card_offers_open_folder_and_missing_preview_keeps_export(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(settings=_settings(tmp_path), auto_scan=False)
+    broken_dir = tmp_path / "100"
+    broken_dir.mkdir()
     invalid = WallpaperEntry(
         "100",
         "Broken",
-        tmp_path / "100",
+        broken_dir,
         error="project.json not found",
     )
     valid_without_preview = WallpaperEntry("200", "No preview", tmp_path / "200")
+    opened: list[Path] = []
+    monkeypatch.setattr(ui_module.os, "startfile", lambda path: opened.append(Path(path)), raising=False)
 
     window.entries = [invalid, valid_without_preview]
     window._apply_filter()
 
-    assert not window.cards[0].export_button.isEnabled()
+    assert window.cards[0].export_button.isEnabled()
+    assert window.cards[0].export_button.text() == "打开目录"
     assert window.cards[0].preview_label.text() == "没有预览"
     assert window.cards[1].export_button.isEnabled()
+    assert window.cards[1].export_button.text() == "导出"
     assert window.cards[1].preview_label.text() == "没有预览"
+
+    window.cards[0].export_button.click()
+    assert opened == [broken_dir]
+    assert window.worker is None
+    window.close()
+    app.processEvents()
+
+
+def test_card_context_menu_opens_folder_and_copies_workshop_id(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(settings=_settings(tmp_path), auto_scan=False)
+    existing_dir = tmp_path / "100"
+    existing_dir.mkdir()
+    present = WallpaperEntry("100", "Present", existing_dir)
+    missing = WallpaperEntry("200", "Missing", tmp_path / "missing")
+    opened: list[Path] = []
+    monkeypatch.setattr(ui_module.os, "startfile", lambda path: opened.append(Path(path)), raising=False)
+
+    window.entries = [present, missing]
+    window._apply_filter()
+
+    menu = window.cards[0]._build_context_menu()
+    actions = {action.text(): action for action in menu.actions()}
+    assert {"打开所在文件夹", "复制 Workshop ID"} <= actions.keys()
+
+    actions["打开所在文件夹"].trigger()
+    assert opened == [existing_dir]
+
+    QApplication.clipboard().clear()
+    actions["复制 Workshop ID"].trigger()
+    assert QApplication.clipboard().text() == "100"
+
+    window.open_entry_folder(missing)
+    assert opened == [existing_dir]
+    assert "不存在" in window.statusBar().currentMessage()
     window.close()
     app.processEvents()
 

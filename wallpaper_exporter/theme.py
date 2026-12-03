@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QLineEdit, QStyle
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QStyle
 
 
 # Windows ships these Fluent glyphs with both Segoe icon families.
@@ -13,6 +13,7 @@ _GLYPHS = {
     "refresh": (0xE72C, QStyle.StandardPixmap.SP_BrowserReload),
     "folder": (0xE8B7, QStyle.StandardPixmap.SP_DirOpenIcon),
     "export": (0xE896, QStyle.StandardPixmap.SP_DialogSaveButton),
+    "copy": (0xE8C8, QStyle.StandardPixmap.SP_FileDialogDetailedView),
     "gallery": (0xEB9F, QStyle.StandardPixmap.SP_FileDialogListView),
     "image": (0xE91B, QStyle.StandardPixmap.SP_FileIcon),
     "video": (0xE8B2, QStyle.StandardPixmap.SP_MediaPlay),
@@ -57,6 +58,19 @@ def configure_search(edit: QLineEdit) -> None:
     edit.setClearButtonEnabled(True)
     edit.addAction(ui_icon("search"), QLineEdit.ActionPosition.LeadingPosition)
     edit.setAccessibleName(edit.placeholderText())
+
+
+def entry_context_menu(parent, workshop_id: str, open_folder) -> QMenu:
+    """Create a standard right-click menu for opening a wallpaper folder or copying its ID."""
+
+    menu = QMenu(parent)
+    open_action = menu.addAction(ui_icon("folder"), "打开所在文件夹")
+    open_action.triggered.connect(lambda _checked=False: open_folder())
+    copy_action = menu.addAction(ui_icon("copy"), "复制 Workshop ID")
+    copy_action.triggered.connect(
+        lambda _checked=False: QApplication.clipboard().setText(workshop_id)
+    )
+    return menu
 
 
 STYLESHEET = """
@@ -133,4 +147,10 @@ QScrollBar::handle:vertical { background: #bac5d3; border-radius: 4px; min-heigh
 QScrollBar::handle:vertical:hover { background: #899aae; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QMenu {
+    background: white; color: #202124; border: 1px solid #dce3ec;
+    border-radius: 10px; padding: 4px;
+}
+QMenu::item { padding: 6px 14px; border-radius: 6px; }
+QMenu::item:selected { background: #edf3fc; color: #0b4190; }
 """
