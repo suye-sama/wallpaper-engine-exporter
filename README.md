@@ -2,26 +2,49 @@
 
 [下载 Windows 单文件版（WallpaperExporter.exe）](https://github.com/suye-sama/wallpaper-engine-exporter/releases/latest/download/WallpaperExporter.exe) · [查看已发布版本](https://github.com/suye-sama/wallpaper-engine-exporter/releases)
 
-这是一个本机 Wallpaper Engine 壁纸浏览和原图导出工具。当前是 Python + PySide6 开发版窗口程序。
+这是一个本机 Wallpaper Engine 壁纸浏览与原图导出工具（Python + PySide6），会自动扫描本机 Steam Workshop 里的 Wallpaper Engine 壁纸，并按壁纸类型自动选择最合适的导出或取图方式。
 
-它会扫描本机 Steam Workshop 里的 Wallpaper Engine 壁纸，尽量用最直接的方式导出图片：
+## 界面预览
 
-1. 普通图片/视频壁纸：直接复制原始媒体文件。
-2. `scene.pkg` 壁纸：用 RePKG 解包。
-3. 可静态还原的场景：合成 `scene.json` 里的图片图层。
-4. 静态合不了的动态/模型场景：先询问你，再用 Wallpaper Engine 打开临时窗口抓图。
+### 壁纸导出库
+
+![壁纸导出界面预览](docs/images/gallery-preview.png)
+
+### 视频帧截图
+
+![视频帧截图界面预览](docs/images/video-frame-preview.png)
+
+## 导出方式与支持类型
+
+工具针对不同壁纸类型提供 **4 种导出/取图方式**：
+
+| 导出方式 | 适用壁纸类型 | 触发入口 | 输出位置与命名 |
+|---|---|---|---|
+| **直接复制原文件**（`direct`） | 普通图片壁纸（`png` / `jpg` / `webp` / `gif` 等）<br>直接视频壁纸（`mp4` / `webm` / `mkv` 等） | 「壁纸导出」页点击卡片 `导出` | 图片 → `导出原图\<标题> [<ID>].<后缀>`<br>视频 → `导出视频\<标题> [<ID>].<后缀>` |
+| **RePKG 解包 + 静态图层合成**（`static`） | 纯静态图片图层组成的 `scene` 场景壁纸（无骨骼/粒子/文字/旋转/其他可见特效，且非全透明） | 「壁纸导出」页点击卡片 `导出`（自动判定） | `导出原图\<标题> [<ID>] - 合成.png` |
+| **Wallpaper Engine 后台私有桌面抓图**（`render`） | 含 puppet 骨骼模型、粒子、3D 模型、文字、非透明度可见特效、旋转图层、缺失静态贴图或静态合成全透明的 `scene` 壁纸 | 「壁纸导出」页点击 `导出` → 顶部内联提示原因 → 点 `后台抓图` | `导出原图\<标题> [<ID>] - 抓图.png` 及 `_02` ~ `_05.png`（默认等约 20 秒连拍 5 张候选帧） |
+| **视频预览定位 + 保存当前帧** | 需要从视频壁纸中截取静态画面的场景 | 「视频帧截图」页播放/拖进度条暂停 → 点 `保存当前帧` | `导出原图\<标题> [<ID>] - <时间戳> - 当前帧.png`（支持原始尺寸或自定义宽度等比缩放） |
+
+- **自动分流与临时解包**：前 3 种方式在「壁纸导出」页自动分流，导出时附带 `- 预览.*` 与 `- 信息.json`；`scene.pkg` 使用内置 `RePKG.exe` 解包到临时目录，不会污染原始 Steam Workshop 目录。
+- **暂不支持直接导出的类型**：
+  - **Web（网页型） / Application（程序型）壁纸**：点击导出会提示找不到可导出的媒体或场景，可右键「打开所在文件夹」手动查看原文件。
+  - **缺少或损坏 `project.json` 的目录**（例如退订残留目录）：卡片会标红显示「无法读取」，可直接点击「打开目录」或右键打开文件夹手动清理。
 
 ## 目录结构
 
 ```text
 .
+├─ docs/
+│  └─ images/                            # 界面预览截图
 ├─ wallpaper_exporter/                  # 桌面应用代码
-│  ├─ ui.py                              # PySide6 窗口（页签）
-│  ├─ video_page.py                      # 视频帧截图页面
+│  ├─ ui.py                              # PySide6 主窗口与壁纸库页签
+│  ├─ video_page.py                      # 视频帧截图页签
+│  ├─ theme.py                           # Material 主题、图标与右键菜单
 │  ├─ frame_extractor.py                 # 视频帧保存与缩放辅助
 │  ├─ indexer.py                         # Workshop 扫描
 │  ├─ exporter.py                        # 导出流程
 │  └─ wallpaper_engine/                  # Wallpaper Engine 合成/抓图工具
+│     ├─ capture_desktop.py              # 独立 Windows 私有桌面后台渲染
 │     ├─ compose_we_auto.py
 │     ├─ compose_we_static.py
 │     └─ render_we_scene.py
