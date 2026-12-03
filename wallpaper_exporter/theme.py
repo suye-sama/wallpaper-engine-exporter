@@ -24,13 +24,7 @@ _GLYPHS = {
 }
 
 
-@lru_cache(maxsize=None)
-def ui_icon(name: str, color: str = "#455568") -> QIcon:
-    code, fallback = _GLYPHS[name]
-    families = QFontDatabase.families()
-    family = next((item for item in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if item in families), None)
-    if family is None:
-        return QApplication.style().standardIcon(fallback)
+def _glyph_pixmap(family: str, code: int, color: str) -> QPixmap:
     pixmap = QPixmap(72, 72)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -42,7 +36,20 @@ def ui_icon(name: str, color: str = "#455568") -> QIcon:
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, chr(code))
     painter.end()
     pixmap.setDevicePixelRatio(3)
-    return QIcon(pixmap)
+    return pixmap
+
+
+@lru_cache(maxsize=None)
+def ui_icon(name: str, color: str = "#455568", disabled_color: str | None = None) -> QIcon:
+    code, fallback = _GLYPHS[name]
+    families = QFontDatabase.families()
+    family = next((item for item in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if item in families), None)
+    if family is None:
+        return QApplication.style().standardIcon(fallback)
+    icon = QIcon(_glyph_pixmap(family, code, color))
+    if disabled_color is not None:
+        icon.addPixmap(_glyph_pixmap(family, code, disabled_color), QIcon.Mode.Disabled)
+    return icon
 
 
 def configure_search(edit: QLineEdit) -> None:
@@ -92,13 +99,13 @@ QPushButton:hover { background: #edf3fc; border-color: #a4b8d0; }
 QPushButton:pressed { background: #dae6f7; }
 QPushButton:focus { border-color: #0b57d0; }
 QPushButton:disabled { background: #f0f2f5; color: #737e8b; border-color: #dfe4eb; }
-QPushButton#extractButton, QPushButton#primaryAction {
+QPushButton#primaryAction {
     background: #0b57d0; color: white; border-color: #0b57d0; font-weight: 600;
 }
-QPushButton#extractButton:hover, QPushButton#primaryAction:hover { background: #0849b5; }
-QPushButton#extractButton:pressed, QPushButton#primaryAction:pressed { background: #063888; }
-QPushButton#extractButton:focus, QPushButton#primaryAction:focus { border-color: #172c54; }
-QPushButton#extractButton:disabled, QPushButton#primaryAction:disabled {
+QPushButton#primaryAction:hover { background: #0849b5; }
+QPushButton#primaryAction:pressed { background: #063888; }
+QPushButton#primaryAction:focus { border-color: #172c54; }
+QPushButton#primaryAction:disabled {
     background: #e4e9f0; border-color: #e4e9f0; color: #697587;
 }
 QScrollArea#galleryScroll { border: none; }

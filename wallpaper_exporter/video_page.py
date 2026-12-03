@@ -9,9 +9,7 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer, QVi
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QComboBox,
-    QDoubleSpinBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,8 +26,6 @@ from PySide6.QtWidgets import (
 )
 
 from .frame_extractor import (
-    VideoFrameExtractor,
-    compute_timestamps,
     save_frame_image,
     scaled_size,
     timestamped_frame_stem,
@@ -102,7 +98,7 @@ def video_entries(entries: list[WallpaperEntry]) -> list[WallpaperEntry]:
 
 
 class VideoFramePage(QWidget):
-    """视频壁纸浏览 + 播放定位 + 按参数提取视频帧的独立页面。"""
+    """视频壁纸浏览 + 播放定位 + 暂停保存当前帧的独立页面。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -111,7 +107,6 @@ class VideoFramePage(QWidget):
         self.filtered_entries: list[WallpaperEntry] = []
         self.current_entry: WallpaperEntry | None = None
         self._dragging_slider = False
-        self._extractor: VideoFrameExtractor | None = None
         self._last_output_dir: Path | None = None
         self._duration = 0
         self._video_resolution: tuple[int, int] | None = None
@@ -292,31 +287,11 @@ class VideoFramePage(QWidget):
         settings_layout = QVBoxLayout(settings_card)
         settings_layout.setContentsMargins(14, 12, 14, 12)
         settings_layout.setSpacing(8)
-        heading = QHBoxLayout()
-        title = QLabel("提取参数")
-        title.setObjectName("videoPanelTitle")
-        heading.addWidget(title)
-        heading.addStretch(1)
-        self.output_size_label = QLabel("")
-        self.output_size_label.setObjectName("muted")
-        heading.addWidget(self.output_size_label)
-        settings_layout.addLayout(heading)
-
-        self.interval_spin = QDoubleSpinBox()
-        self.interval_spin.setRange(0.1, 3600.0)
-        self.interval_spin.setDecimals(1)
-        self.interval_spin.setSingleStep(0.5)
-        self.interval_spin.setValue(1.0)
-        self.interval_spin.setSuffix(" 秒")
-
-        self.count_spin = QSpinBox()
-        self.count_spin.setRange(1, 60)
-        self.count_spin.setValue(5)
-        self.count_spin.setSuffix(" 张")
 
         self.size_combo = QComboBox()
         self.size_combo.addItem("原始尺寸", None)
         self.size_combo.addItem("自定义宽度", "custom")
+        self.size_combo.setAccessibleName("图片大小")
         self.size_combo.currentIndexChanged.connect(self._on_size_mode_changed)
 
         self.width_spin = QSpinBox()
@@ -327,37 +302,29 @@ class VideoFramePage(QWidget):
         self.width_spin.setVisible(False)
         self.width_spin.valueChanged.connect(self._update_output_hint)
         self.width_spin.setAccessibleName("自定义图片宽度")
-        fields = QGridLayout()
-        fields.setHorizontalSpacing(10)
-        fields.setVerticalSpacing(4)
-        for column, (name, control) in enumerate((
-            ("采样间隔", self.interval_spin),
-            ("帧总数", self.count_spin),
-            ("图片大小", self.size_combo),
-        )):
-            label = QLabel(name)
-            label.setObjectName("videoFieldLabel")
-            label.setBuddy(control)
-            control.setAccessibleName(name)
-            fields.addWidget(label, 0, column)
-            fields.addWidget(control, 1, column)
-        fields.addWidget(self.width_spin, 1, 3)
-        settings_layout.addLayout(fields)
 
         actions = QHBoxLayout()
+        actions.setSpacing(10)
         self.save_frame_button = QPushButton("保存当前帧")
-        self.save_frame_button.setIcon(ui_icon("camera"))
+        self.save_frame_button.setObjectName("primaryAction")
+        self.save_frame_button.setIcon(
+            ui_icon("camera", "#ffffff", disabled_color="#697587")
+        )
         self.save_frame_button.setToolTip("暂停后保存当前画面")
         self.save_frame_button.setEnabled(False)
         self.save_frame_button.clicked.connect(self._save_current_frame)
         actions.addWidget(self.save_frame_button)
 
-        self.extract_button = QPushButton("提取视频帧")
-        self.extract_button.setObjectName("extractButton")
-        self.extract_button.setToolTip("从当前进度开始，按采样间隔提取视频帧")
-        self.extract_button.setEnabled(False)
-        self.extract_button.clicked.connect(self._on_extract_button_clicked)
-        actions.addWidget(self.extract_button)
+        size_label = QLabel("图片大小")
+        size_label.setObjectName("videoFieldLabel")
+        size_label.setBuddy(self.size_combo)
+        actions.addWidget(size_label)
+        actions.addWidget(self.size_combo)
+        actions.addWidget(self.width_spin)
+
+        self.output_size_label = QLabel("")
+        self.output_size_label.setObjectName("muted")
+        actions.addWidget(self.output_size_label)
 
         actions.addStretch(1)
         self.open_button = QPushButton("打开输出")
@@ -366,7 +333,8 @@ class VideoFramePage(QWidget):
         self.open_button.clicked.connect(self.open_last_output)
         actions.addWidget(self.open_button)
         settings_layout.addLayout(actions)
-        self.result_label = QLabel("暂停后可保存当前画面，批量提取将从当前进度开始。")
+
+        self.result_label = QLabel("暂停后可保存当前画面。")
         self.result_label.setObjectName("videoMessage")
         self.result_label.setTextFormat(Qt.TextFormat.PlainText)
         self.result_label.setWordWrap(True)
@@ -393,7 +361,7 @@ class VideoFramePage(QWidget):
 
     def set_settings(self, settings: AppSettings | None) -> None:
         self.settings = settings
-        self._update_extract_enabled()
+        self._update_save_frame_enabled()
 
     def set_entries(self, entries: list[WallpaperEntry]) -> None:
         self.entries = video_entries(entries)
@@ -461,7 +429,7 @@ class VideoFramePage(QWidget):
         self.preview_sink.setVideoFrame(QVideoFrame())
         self.player.setSource(QUrl.fromLocalFile(str(entry.main_file)))
         self.play_button.setEnabled(True)
-        self._update_extract_enabled()
+        self._update_save_frame_enabled()
 
     def _unload_current(self) -> None:
         self.current_entry = None
@@ -478,7 +446,7 @@ class VideoFramePage(QWidget):
         self._update_output_hint()
         self.position_slider.setRange(0, 0)
         self.position_slider.setEnabled(False)
-        self._update_extract_enabled()
+        self._update_save_frame_enabled()
 
     def _toggle_playback(self) -> None:
         self._cancel_preroll()
@@ -519,7 +487,7 @@ class VideoFramePage(QWidget):
         self.position_slider.setRange(0, self._duration)
         self.position_slider.setEnabled(self._duration > 0)
         self._update_time_label()
-        self._update_extract_enabled()
+        self._update_save_frame_enabled()
 
     def _on_position_changed(self, position: int) -> None:
         if not self._dragging_slider:
@@ -588,7 +556,7 @@ class VideoFramePage(QWidget):
             )
         self.time_label.setText(f"{format_time(position)} / {format_time(self._duration)}")
 
-    # -- extraction ------------------------------------------------------------
+    # -- capture ---------------------------------------------------------------
 
     def _on_size_mode_changed(self) -> None:
         custom = self.size_combo.currentIndex() == 1
@@ -609,29 +577,10 @@ class VideoFramePage(QWidget):
         else:
             self.output_size_label.setText(f"{width}×{height}（原始）")
 
-    def _extract_enabled(self) -> bool:
-        return (
-            self.settings is not None
-            and self.current_entry is not None
-            and self.current_entry.main_file is not None
-            and self._duration > 0
-            and self._extractor is None
-        )
-
-    def _update_extract_enabled(self) -> None:
-        if self._extractor is not None:
-            self.extract_button.setText("取消提取")
-            self.extract_button.setEnabled(True)
-        else:
-            self.extract_button.setText("提取视频帧")
-            self.extract_button.setEnabled(self._extract_enabled())
-        self._update_save_frame_enabled()
-
     def _can_save_current_frame(self) -> bool:
         return (
             self.settings is not None
             and self.current_entry is not None
-            and self._extractor is None
             and not self._dragging_slider
             and not self._preroll_in_progress
             and self.player.playbackState() == QMediaPlayer.PlaybackState.PausedState
@@ -677,78 +626,6 @@ class VideoFramePage(QWidget):
         self._last_output_dir = output_dir
         self.open_button.setEnabled(True)
         self.result_label.setText(f"已保存 {output_path.name}")
-
-    def _on_extract_button_clicked(self) -> None:
-        if self._extractor is not None:
-            self.extract_button.setEnabled(False)
-            self._extractor.cancel()
-            return
-        self._extract_frames()
-
-    def _extract_frames(self) -> None:
-        if not self._extract_enabled():
-            return
-        assert self.settings is not None
-        assert self.current_entry is not None and self.current_entry.main_file is not None
-
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.pause()
-
-        start_ms = self.position_slider.value()
-        try:
-            timestamps = compute_timestamps(
-                start_ms,
-                self._duration,
-                self.interval_spin.value(),
-                self.count_spin.value(),
-            )
-        except ValueError as exc:
-            self.result_label.setText(str(exc))
-            return
-        if not timestamps:
-            self.result_label.setText("当前进度之后没有可提取的帧。")
-            return
-
-        output_dir = export_folder_for(self.settings.export_root)
-        file_stem = wallpaper_file_stem(self.current_entry.title, self.current_entry.workshop_id)
-
-        extractor = VideoFrameExtractor(self)
-        extractor.progress.connect(self._on_extract_progress)
-        extractor.finished.connect(self._on_extract_finished)
-        extractor.failed.connect(self._on_extract_failed)
-        self._requested_frames = len(timestamps)
-        self._extractor = extractor
-        self._update_extract_enabled()
-        self.result_label.setText(f"提取中 0/{len(timestamps)} ...")
-
-        if not extractor.start(
-            self.current_entry.main_file, timestamps, output_dir, self._target_width(),
-            file_stem=file_stem,
-        ):
-            self._extractor = None
-            self._update_extract_enabled()
-
-    def _on_extract_progress(self, done: int, total: int) -> None:
-        self.result_label.setText(f"提取中 {done}/{total} ...")
-
-    def _on_extract_finished(self, files: list) -> None:
-        self._finish_extraction()
-        if files:
-            self._last_output_dir = Path(files[0]).parent
-            self.open_button.setEnabled(True)
-            skipped = self._requested_frames - len(files)
-            detail = f"，跳过 {skipped} 个未匹配时间点" if skipped else ""
-            self.result_label.setText(f"已保存 {len(files)} 帧{detail} · {self._last_output_dir}")
-
-    def _on_extract_failed(self, message: str) -> None:
-        self._finish_extraction()
-        self.result_label.setText(message)
-
-    def _finish_extraction(self) -> None:
-        if self._extractor is not None:
-            self._extractor.deleteLater()
-            self._extractor = None
-        self._update_extract_enabled()
 
     def open_last_output(self) -> None:
         if self._last_output_dir:

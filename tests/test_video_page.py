@@ -3,37 +3,13 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoFrameFormat
 from PySide6.QtWidgets import QSizePolicy
 
-from wallpaper_exporter import video_page as video_page_module
 from wallpaper_exporter.indexer import WallpaperEntry
 from wallpaper_exporter.settings import AppSettings
 from wallpaper_exporter.video_page import VideoFramePage, format_time, video_entries
-
-
-class StubExtractor(QObject):
-    progress = Signal(int, int)
-    finished = Signal(list)
-    failed = Signal(str)
-
-    instances: list["StubExtractor"] = []
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.started: list[tuple] = []
-        self.cancelled = 0
-        StubExtractor.instances.append(self)
-
-    def start(self, video_path, timestamps, output_dir, target_width=None, *, file_stem=None):
-        self.started.append((video_path, timestamps, output_dir, target_width, file_stem))
-        return True
-
-    def cancel(self):
-        self.cancelled += 1
-        self.failed.emit("已取消提取")
 
 
 def _settings(tmp_path) -> AppSettings:
@@ -58,8 +34,7 @@ def _video_entry(tmp_path, workshop_id="100", title="Beach loop") -> WallpaperEn
     )
 
 
-def _page():
-    StubExtractor.instances = []
+def _page() -> VideoFramePage:
     return VideoFramePage()
 
 
@@ -146,47 +121,13 @@ def test_search_filters_video_list(tmp_path):
     assert page.count_label.text() == "1 个视频"
 
 
-def test_extract_uses_current_position_and_parameters(tmp_path, monkeypatch):
+def test_save_current_frame_is_primary_and_saves_original_and_scaled(tmp_path, monkeypatch):
     page = _page()
-    settings = _settings(tmp_path)
-    video_entry = _video_entry(tmp_path, "100", "My cool video")
-    monkeypatch.setattr(video_page_module, "VideoFrameExtractor", StubExtractor)
+    assert page.save_frame_button.objectName() == "primaryAction"
+    assert not hasattr(page, "extract_button")
+    assert not hasattr(page, "interval_spin")
+    assert not hasattr(page, "count_spin")
 
-    page.set_settings(settings)
-    page.set_entries([video_entry])
-    page.video_list.setCurrentRow(0)
-    page.player.durationChanged.emit(60_000)
-
-    assert page.extract_button.isEnabled()
-
-    page.position_slider.setValue(5_000)
-    page.interval_spin.setValue(2.0)
-    page.count_spin.setValue(3)
-    page.size_combo.setCurrentIndex(1)
-    page.width_spin.setValue(1280)
-    page.extract_button.click()
-
-    assert page.extract_button.isEnabled()
-    assert page.extract_button.text() == "取消提取"
-    extractor = StubExtractor.instances[-1]
-    video_path, timestamps, output_dir, target_width, file_stem = extractor.started[0]
-    assert video_path == video_entry.main_file
-    assert timestamps == [5_000, 7_000, 9_000]
-    assert output_dir == settings.export_root / "导出原图"
-    assert file_stem == "My cool video [100]"
-    assert target_width == 1280
-
-    extractor.finished.emit([output_dir / "frame_001.png"])
-
-    assert page.extract_button.isEnabled()
-    assert page.extract_button.text() == "提取视频帧"
-    assert page.open_button.isEnabled()
-    assert "已保存 1 帧" in page.result_label.text()
-    assert page._last_output_dir == output_dir
-
-
-def test_save_current_frame_uses_paused_preview_and_clears_on_video_change(tmp_path, monkeypatch):
-    page = _page()
     settings = _settings(tmp_path)
     page.set_settings(settings)
     page.set_entries([_video_entry(tmp_path), _video_entry(tmp_path, "200")])
@@ -203,100 +144,30 @@ def test_save_current_frame_uses_paused_preview_and_clears_on_video_change(tmp_p
     frame.unmap()
     page.preview_sink.setVideoFrame(frame)
     assert page.save_frame_button.isEnabled()
+
+    page.size_combo.setCurrentIndex(0)
+    page.save_frame_button.click()
     page.size_combo.setCurrentIndex(1)
     page.width_spin.setValue(16)
-    page.save_frame_button.click()
     page.save_frame_button.click()
 
     output_dir = settings.export_root / "导出原图"
     files = sorted(output_dir.iterdir())
     assert len(files) == 2
+    sizes = set()
     for path in files:
         assert path.name.startswith("Beach loop [100] - ")
         assert path.name.endswith(" - 当前帧.png")
         saved = QImage(str(path))
-        assert (saved.width(), saved.height()) == (16, 8)
+        sizes.add((saved.width(), saved.height()))
         assert saved.pixel(0, 0) == image.pixel(0, 0)
+    assert sizes == {(64, 32), (16, 8)}
     assert page._last_output_dir == output_dir
     assert page.open_button.isEnabled()
 
     page.video_list.setCurrentRow(1)
     assert not page.preview_sink.videoFrame().isValid()
     assert not page.save_frame_button.isEnabled()
-
-
-def test_extract_button_cancels_running_extraction(tmp_path, monkeypatch):
-    page = _page()
-    video_entry = _video_entry(tmp_path)
-    monkeypatch.setattr(video_page_module, "VideoFrameExtractor", StubExtractor)
-
-    page.set_settings(_settings(tmp_path))
-    page.set_entries([video_entry])
-    page.player.durationChanged.emit(30_000)
-    page.extract_button.click()
-
-    extractor = StubExtractor.instances[-1]
-    assert extractor.cancelled == 0
-
-    page.extract_button.click()
-
-    assert extractor.cancelled == 1
-    assert page.extract_button.text() == "提取视频帧"
-    assert page.extract_button.isEnabled()
-    assert "已取消提取" in page.result_label.text()
-
-
-def test_extract_defaults_to_original_size_and_five_frames(tmp_path, monkeypatch):
-    page = _page()
-    settings = _settings(tmp_path)
-    video_entry = _video_entry(tmp_path)
-    monkeypatch.setattr(video_page_module, "VideoFrameExtractor", StubExtractor)
-
-    page.set_settings(settings)
-    page.set_entries([video_entry])
-    page.player.durationChanged.emit(120_000)
-    page.position_slider.setValue(10_000)
-    page.extract_button.click()
-
-    extractor = StubExtractor.instances[-1]
-    _, timestamps, _, target_width, _ = extractor.started[0]
-    assert timestamps == [10_000, 11_000, 12_000, 13_000, 14_000]
-    assert target_width is None
-
-
-def test_extract_reports_failure_and_recovers(tmp_path, monkeypatch):
-    page = _page()
-    settings = _settings(tmp_path)
-    video_entry = _video_entry(tmp_path)
-    monkeypatch.setattr(video_page_module, "VideoFrameExtractor", StubExtractor)
-
-    page.set_settings(settings)
-    page.set_entries([video_entry])
-    page.player.durationChanged.emit(30_000)
-    page.extract_button.click()
-
-    extractor = StubExtractor.instances[-1]
-    extractor.failed.emit("boom")
-
-    assert page.extract_button.isEnabled()
-    assert page.result_label.text() == "boom"
-    assert not page.open_button.isEnabled()
-
-    page.extract_button.click()
-    assert StubExtractor.instances[-1].started
-
-
-def test_extract_disabled_without_duration_or_selection(tmp_path):
-    page = _page()
-    video_entry = _video_entry(tmp_path)
-
-    page.set_settings(_settings(tmp_path))
-    page.set_entries([video_entry])
-
-    assert not page.extract_button.isEnabled()
-
-    page.player.durationChanged.emit(30_000)
-    assert page.extract_button.isEnabled()
 
 
 def test_slider_enabled_only_when_duration_known(tmp_path):
