@@ -370,6 +370,7 @@ def test_selecting_video_shows_poster_page_with_preview_image(tmp_path):
 
     assert page.player_stack.currentWidget() is page.poster_label
     assert page.poster_label._poster is not None
+    assert not page.poster_label.pixmap().isNull()
 
 
 def test_poster_without_preview_shows_placeholder_text(tmp_path):

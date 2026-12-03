@@ -10,7 +10,8 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
-    QGroupBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,6 +37,7 @@ from .frame_extractor import (
 from .indexer import DIRECT_VIDEO_SUFFIXES, WallpaperEntry
 from .paths import export_folder_for, wallpaper_file_stem
 from .settings import AppSettings
+from .theme import configure_search, ui_icon
 
 LIST_ICON_SIZE = QSize(72, 40)
 PREROLL_MS = 250
@@ -77,7 +79,6 @@ class PosterLabel(QLabel):
                 Qt.TransformationMode.SmoothTransformation,
             )
         )
-        self.setText("")
 
 
 def format_time(ms: int) -> str:
@@ -123,34 +124,95 @@ class VideoFramePage(QWidget):
     # -- UI construction ----------------------------------------------------
 
     def _build_ui(self) -> None:
+        self.setObjectName("videoPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(24, 16, 24, 16)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setObjectName("videoWorkspace")
+        splitter.setHandleWidth(16)
+        splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_list_panel())
         splitter.addWidget(self._build_player_panel())
-        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([340, 820])
+        splitter.setSizes([270, 800])
         layout.addWidget(splitter, 1)
+        self.setStyleSheet("""
+            QWidget#videoPage { background: #f8fafd; }
+            QSplitter#videoWorkspace::handle { background: transparent; }
+            QFrame#videoLibrary, QFrame#videoControls, QFrame#frameSettings {
+                background: #ffffff; border: 1px solid #dce2ea; border-radius: 16px;
+            }
+            QFrame#videoLibrary QLabel, QFrame#frameSettings QLabel,
+            QFrame#videoControls QLabel#timecode { background: transparent; }
+            QLabel#videoPanelTitle { color: #1f1f1f; font-weight: 600; font-size: 17px; }
+            QLabel#videoFieldLabel, QLabel#videoMessage, QLabel#timecode {
+                color: #465263; font-size: 12px;
+            }
+            QListWidget#videoItems { background: #ffffff; border: 0; }
+            QListWidget#videoItems::item {
+                padding: 6px; border: 1px solid transparent; border-radius: 9px;
+            }
+            QListWidget#videoItems::item:hover { background: #f0f4fa; }
+            QListWidget#videoItems::item:selected {
+                background: #d9e7ff; color: #0b3e81; border-color: #b4cff3;
+            }
+            QListWidget#videoItems::item:selected:focus { border-color: #0b57d0; }
+            QStackedWidget#previewStage { background: transparent; border: 0; }
+            QWidget#videoSurface, QLabel#videoPoster {
+                background: #17202c; color: #c4cbd5; border: 0; border-radius: 10px;
+            }
+            QFrame#emptyVideoPreview { background: #edf2f9; border-radius: 10px; }
+            QFrame#emptyVideoPreview QLabel { color: #46566c; background: transparent; }
+            QSlider::groove:horizontal {
+                height: 4px; background: #dce4ef; border-radius: 2px;
+            }
+            QSlider::sub-page:horizontal { background: #0b57d0; border-radius: 2px; }
+            QSlider::handle:horizontal {
+                background: #0b57d0; border: 2px solid #0b57d0;
+                width: 10px; margin: -5px 0; border-radius: 7px;
+            }
+            QSlider::handle:horizontal:focus { border-color: #132f59; }
+            QSlider::handle:horizontal:disabled { background: #b3bfcd; border-color: #b3bfcd; }
+            QAbstractSpinBox, QComboBox {
+                background: #f8fafd; color: #202124; border: 1px solid #c6d0dd;
+                border-radius: 7px; padding: 3px 5px; min-height: 22px;
+                selection-background-color: #b6d2ff; selection-color: #142d50;
+            }
+            QAbstractSpinBox:focus, QComboBox:focus { border-color: #0b57d0; }
+        """)
 
     def _build_list_panel(self) -> QWidget:
-        panel = QWidget()
+        panel = QFrame()
+        panel.setObjectName("videoLibrary")
+        panel.setMinimumWidth(160)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setContentsMargins(12, 14, 12, 12)
+        layout.setSpacing(10)
+
+        heading = QHBoxLayout()
+        title = QLabel("视频壁纸")
+        title.setObjectName("videoPanelTitle")
+        heading.addWidget(title)
+        heading.addStretch(1)
+        self.count_label = QLabel("0 个视频")
+        self.count_label.setObjectName("muted")
+        heading.addWidget(self.count_label)
+        layout.addLayout(heading)
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("搜索视频标题或 ID")
+        configure_search(self.search_edit)
         self.search_edit.textChanged.connect(self._apply_filter)
         layout.addWidget(self.search_edit)
 
-        self.count_label = QLabel("0 个视频")
-        self.count_label.setObjectName("muted")
-        layout.addWidget(self.count_label)
-
         self.video_list = QListWidget()
+        self.video_list.setObjectName("videoItems")
+        self.video_list.setAccessibleName("视频壁纸")
+        self.video_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.video_list.setSpacing(2)
         self.video_list.setIconSize(LIST_ICON_SIZE)
         self.video_list.setUniformItemSizes(True)
         self.video_list.currentRowChanged.connect(self._on_current_row_changed)
@@ -162,9 +224,28 @@ class VideoFramePage(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(12)
 
+        preview = QFrame()
+        preview.setObjectName("videoControls")
+        preview_layout = QVBoxLayout(preview)
+        preview_layout.setContentsMargins(8, 8, 8, 8)
+        preview_layout.setSpacing(6)
         self.player_stack = QStackedWidget()
+        self.player_stack.setObjectName("previewStage")
+        self.empty_preview = QFrame()
+        self.empty_preview.setObjectName("emptyVideoPreview")
+        empty_layout = QVBoxLayout(self.empty_preview)
+        empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.setSpacing(8)
+        empty_icon = QLabel()
+        empty_icon.setPixmap(ui_icon("video", "#6a82a2").pixmap(40, 40))
+        empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(empty_icon)
+        self.empty_message = QLabel("暂无视频壁纸")
+        self.empty_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_message)
+        self.player_stack.addWidget(self.empty_preview)
         self.poster_label = PosterLabel()
         self.video_widget = QVideoWidget()
         self.video_widget.setObjectName("videoSurface")
@@ -173,21 +254,26 @@ class VideoFramePage(QWidget):
         )
         self.player_stack.addWidget(self.poster_label)
         self.player_stack.addWidget(self.video_widget)
-        self.player_stack.setCurrentWidget(self.poster_label)
-        layout.addWidget(self.player_stack, 1)
+        self.player_stack.setCurrentWidget(self.empty_preview)
+        preview_layout.addWidget(self.player_stack, 1)
 
         controls = QHBoxLayout()
+        controls.setContentsMargins(3, 0, 5, 0)
+        controls.setSpacing(8)
         self.play_button = QPushButton("播放")
+        self.play_button.setIcon(ui_icon("play"))
         self.play_button.setEnabled(False)
         self.play_button.clicked.connect(self._toggle_playback)
         controls.addWidget(self.play_button)
 
         self.mute_button = QPushButton("静音")
+        self.mute_button.setIcon(ui_icon("volume"))
         self.mute_button.setCheckable(True)
         self.mute_button.clicked.connect(self._toggle_mute)
         controls.addWidget(self.mute_button)
 
         self.position_slider = QSlider(Qt.Orientation.Horizontal)
+        self.position_slider.setAccessibleName("播放进度")
         self.position_slider.setEnabled(False)
         self.position_slider.setRange(0, 0)
         self.position_slider.sliderPressed.connect(self._on_slider_pressed)
@@ -196,36 +282,42 @@ class VideoFramePage(QWidget):
         controls.addWidget(self.position_slider, 1)
 
         self.time_label = QLabel("0:00 / 0:00")
-        self.time_label.setObjectName("muted")
+        self.time_label.setObjectName("timecode")
         controls.addWidget(self.time_label)
-        layout.addLayout(controls)
+        preview_layout.addLayout(controls)
+        layout.addWidget(preview, 1)
 
-        params = QGroupBox("提取参数")
-        params_layout = QHBoxLayout(params)
-        params_layout.setSpacing(10)
+        settings_card = QFrame()
+        settings_card.setObjectName("frameSettings")
+        settings_layout = QVBoxLayout(settings_card)
+        settings_layout.setContentsMargins(14, 12, 14, 12)
+        settings_layout.setSpacing(8)
+        heading = QHBoxLayout()
+        title = QLabel("提取参数")
+        title.setObjectName("videoPanelTitle")
+        heading.addWidget(title)
+        heading.addStretch(1)
+        self.output_size_label = QLabel("")
+        self.output_size_label.setObjectName("muted")
+        heading.addWidget(self.output_size_label)
+        settings_layout.addLayout(heading)
 
-        params_layout.addWidget(QLabel("采样间隔"))
         self.interval_spin = QDoubleSpinBox()
         self.interval_spin.setRange(0.1, 3600.0)
         self.interval_spin.setDecimals(1)
         self.interval_spin.setSingleStep(0.5)
         self.interval_spin.setValue(1.0)
         self.interval_spin.setSuffix(" 秒")
-        params_layout.addWidget(self.interval_spin)
 
-        params_layout.addWidget(QLabel("帧总数"))
         self.count_spin = QSpinBox()
         self.count_spin.setRange(1, 60)
         self.count_spin.setValue(5)
         self.count_spin.setSuffix(" 张")
-        params_layout.addWidget(self.count_spin)
 
-        params_layout.addWidget(QLabel("图片大小"))
         self.size_combo = QComboBox()
         self.size_combo.addItem("原始尺寸", None)
         self.size_combo.addItem("自定义宽度", "custom")
         self.size_combo.currentIndexChanged.connect(self._on_size_mode_changed)
-        params_layout.addWidget(self.size_combo)
 
         self.width_spin = QSpinBox()
         self.width_spin.setRange(16, 7680)
@@ -234,41 +326,53 @@ class VideoFramePage(QWidget):
         self.width_spin.setEnabled(False)
         self.width_spin.setVisible(False)
         self.width_spin.valueChanged.connect(self._update_output_hint)
-        params_layout.addWidget(self.width_spin)
-
-        params_layout.addStretch(1)
-
-        self.output_size_label = QLabel("")
-        self.output_size_label.setObjectName("muted")
-        params_layout.addWidget(self.output_size_label)
-        layout.addWidget(params)
-
-        hint = QLabel("暂停后可保存当前画面。批量提取从当前进度开始按间隔取帧。")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.width_spin.setAccessibleName("自定义图片宽度")
+        fields = QGridLayout()
+        fields.setHorizontalSpacing(10)
+        fields.setVerticalSpacing(4)
+        for column, (name, control) in enumerate((
+            ("采样间隔", self.interval_spin),
+            ("帧总数", self.count_spin),
+            ("图片大小", self.size_combo),
+        )):
+            label = QLabel(name)
+            label.setObjectName("videoFieldLabel")
+            label.setBuddy(control)
+            control.setAccessibleName(name)
+            fields.addWidget(label, 0, column)
+            fields.addWidget(control, 1, column)
+        fields.addWidget(self.width_spin, 1, 3)
+        settings_layout.addLayout(fields)
 
         actions = QHBoxLayout()
         self.save_frame_button = QPushButton("保存当前帧")
+        self.save_frame_button.setIcon(ui_icon("camera"))
+        self.save_frame_button.setToolTip("暂停后保存当前画面")
         self.save_frame_button.setEnabled(False)
         self.save_frame_button.clicked.connect(self._save_current_frame)
         actions.addWidget(self.save_frame_button)
 
         self.extract_button = QPushButton("提取视频帧")
         self.extract_button.setObjectName("extractButton")
+        self.extract_button.setToolTip("从当前进度开始，按采样间隔提取视频帧")
         self.extract_button.setEnabled(False)
         self.extract_button.clicked.connect(self._on_extract_button_clicked)
         actions.addWidget(self.extract_button)
 
-        self.result_label = QLabel("")
-        self.result_label.setWordWrap(True)
-        actions.addWidget(self.result_label, 1)
-
+        actions.addStretch(1)
         self.open_button = QPushButton("打开输出")
+        self.open_button.setIcon(ui_icon("folder"))
         self.open_button.setEnabled(False)
         self.open_button.clicked.connect(self.open_last_output)
         actions.addWidget(self.open_button)
-        layout.addLayout(actions)
+        settings_layout.addLayout(actions)
+        self.result_label = QLabel("暂停后可保存当前画面，批量提取将从当前进度开始。")
+        self.result_label.setObjectName("videoMessage")
+        self.result_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.result_label.setWordWrap(True)
+        self.result_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        settings_layout.addWidget(self.result_label)
+        layout.addWidget(settings_card)
 
         self.player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
@@ -323,6 +427,7 @@ class VideoFramePage(QWidget):
             self.video_list.setCurrentRow(keep)
         else:
             self._unload_current()
+            self.empty_message.setText("没有匹配的视频" if text and self.entries else "暂无视频壁纸")
 
     def _icon_for_entry(self, entry: WallpaperEntry) -> QIcon:
         if entry.preview_path and entry.preview_path.is_file():
@@ -335,7 +440,7 @@ class VideoFramePage(QWidget):
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
-        return QIcon()
+        return ui_icon("video", "#6a82a2")
 
     # -- preview playback ----------------------------------------------------
 
@@ -364,9 +469,10 @@ class VideoFramePage(QWidget):
         self.player.setSource(QUrl())
         self.preview_sink.setVideoFrame(QVideoFrame())
         self.poster_label.set_poster(None)
-        self.player_stack.setCurrentWidget(self.poster_label)
+        self.player_stack.setCurrentWidget(self.empty_preview)
         self.play_button.setEnabled(False)
         self.play_button.setText("播放")
+        self.play_button.setIcon(ui_icon("play"))
         self._duration = 0
         self._video_resolution = None
         self._update_output_hint()
@@ -384,6 +490,7 @@ class VideoFramePage(QWidget):
     def _toggle_mute(self) -> None:
         self._user_muted = self.mute_button.isChecked()
         self.mute_button.setText("取消静音" if self._user_muted else "静音")
+        self.mute_button.setIcon(ui_icon("mute" if self._user_muted else "volume"))
         if self._preroll_in_progress:
             return  # preroll already muted; it restores _user_muted when done
         self.audio_output.setMuted(self._user_muted)
@@ -404,6 +511,7 @@ class VideoFramePage(QWidget):
         if playing:
             self.player_stack.setCurrentWidget(self.video_widget)
         self.play_button.setText("暂停" if playing else "播放")
+        self.play_button.setIcon(ui_icon("pause" if playing else "play"))
         self._update_save_frame_enabled()
 
     def _on_duration_changed(self, duration: int) -> None:
