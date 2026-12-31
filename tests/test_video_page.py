@@ -321,16 +321,23 @@ def test_user_play_cancels_preroll(monkeypatch, tmp_path):
 def test_mute_button_toggles_audio_output(tmp_path):
     page = _page()
 
+    assert page.mute_button.objectName() == "muteButton"
     assert not page.audio_output.isMuted()
-    assert page.mute_button.text() == "静音"
+    assert not page.mute_button.isChecked()
+    assert page.mute_button.text() == "声音开"
+    assert page.mute_button.toolTip() == "点击静音"
 
     page.mute_button.click()
     assert page.audio_output.isMuted()
-    assert page.mute_button.text() == "取消静音"
+    assert page.mute_button.isChecked()
+    assert page.mute_button.text() == "已静音"
+    assert page.mute_button.toolTip() == "点击恢复声音"
 
     page.mute_button.click()
     assert not page.audio_output.isMuted()
-    assert page.mute_button.text() == "静音"
+    assert not page.mute_button.isChecked()
+    assert page.mute_button.text() == "声音开"
+    assert page.mute_button.toolTip() == "点击静音"
 
 
 def test_mute_during_preroll_applies_after_preroll_finishes(monkeypatch, tmp_path):

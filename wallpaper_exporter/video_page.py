@@ -179,6 +179,10 @@ class VideoFramePage(QWidget):
                 selection-background-color: #b6d2ff; selection-color: #142d50;
             }
             QAbstractSpinBox:focus, QComboBox:focus { border-color: #0b57d0; }
+            QPushButton#muteButton:checked {
+                background: #fce8e6; color: #b3261e; border-color: #f2b8b5; font-weight: 600;
+            }
+            QPushButton#muteButton:checked:hover { background: #f9d6d2; border-color: #e49b96; }
         """)
 
     def _build_list_panel(self) -> QWidget:
@@ -265,10 +269,12 @@ class VideoFramePage(QWidget):
         self.play_button.clicked.connect(self._toggle_playback)
         controls.addWidget(self.play_button)
 
-        self.mute_button = QPushButton("静音")
-        self.mute_button.setIcon(ui_icon("volume"))
+        self.mute_button = QPushButton()
+        self.mute_button.setObjectName("muteButton")
         self.mute_button.setCheckable(True)
+        self.mute_button.setAccessibleName("声音状态")
         self.mute_button.clicked.connect(self._toggle_mute)
+        self._update_mute_button()
         controls.addWidget(self.mute_button)
 
         self.position_slider = QSlider(Qt.Orientation.Horizontal)
@@ -459,10 +465,19 @@ class VideoFramePage(QWidget):
         else:
             self.player.play()
 
+    def _update_mute_button(self) -> None:
+        if self._user_muted:
+            self.mute_button.setText("已静音")
+            self.mute_button.setIcon(ui_icon("mute", "#b3261e"))
+            self.mute_button.setToolTip("点击恢复声音")
+        else:
+            self.mute_button.setText("声音开")
+            self.mute_button.setIcon(ui_icon("volume"))
+            self.mute_button.setToolTip("点击静音")
+
     def _toggle_mute(self) -> None:
         self._user_muted = self.mute_button.isChecked()
-        self.mute_button.setText("取消静音" if self._user_muted else "静音")
-        self.mute_button.setIcon(ui_icon("mute" if self._user_muted else "volume"))
+        self._update_mute_button()
         if self._preroll_in_progress:
             return  # preroll already muted; it restores _user_muted when done
         self.audio_output.setMuted(self._user_muted)
