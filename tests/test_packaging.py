@@ -45,6 +45,13 @@ def test_windows_build_script_bundles_repkg_and_entrypoint():
     assert "--add-data" in text
 
 
+def test_windows_build_script_strips_unused_heavy_binaries():
+    text = (ROOT / "scripts" / "build_windows.ps1").read_text(encoding="utf-8")
+
+    for name in ("opengl32sw.dll", "qt6quick.dll", "qt6pdf.dll", "PIL._avif"):
+        assert name in text
+
+
 def test_build_requirements_include_pyinstaller():
     text = (ROOT / "requirements-build.txt").read_text(encoding="utf-8")
 

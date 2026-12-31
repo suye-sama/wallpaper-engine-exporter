@@ -40,11 +40,18 @@ def _glyph_pixmap(family: str, code: int, color: str) -> QPixmap:
     return pixmap
 
 
+@lru_cache(maxsize=1)
+def _icon_font_family() -> str | None:
+    for family in ("Segoe Fluent Icons", "Segoe MDL2 Assets"):
+        if QFontDatabase.hasFamily(family):
+            return family
+    return None
+
+
 @lru_cache(maxsize=None)
 def ui_icon(name: str, color: str = "#455568", disabled_color: str | None = None) -> QIcon:
     code, fallback = _GLYPHS[name]
-    families = QFontDatabase.families()
-    family = next((item for item in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if item in families), None)
+    family = _icon_font_family()
     if family is None:
         return QApplication.style().standardIcon(fallback)
     icon = QIcon(_glyph_pixmap(family, code, color))

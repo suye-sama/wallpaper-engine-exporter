@@ -6,8 +6,9 @@ from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from threading import Event
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal, QThread
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal, QThread
 from PySide6.QtGui import QColor, QImageReader, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,7 +30,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .exporter import ExportOptions, ExportResult, export_wallpaper
 from .indexer import (
     DIRECT_IMAGE_SUFFIXES,
     DIRECT_VIDEO_SUFFIXES,
@@ -38,7 +38,18 @@ from .indexer import (
 )
 from .settings import AppSettings, load_settings
 from .theme import STYLESHEET, configure_search, entry_context_menu, ui_icon
-from .video_page import VideoFramePage
+
+if TYPE_CHECKING:
+    from .exporter import ExportOptions, ExportResult
+    from .video_page import VideoFramePage
+
+
+def export_wallpaper(
+    entry: WallpaperEntry, settings: AppSettings, options: ExportOptions
+) -> ExportResult:
+    from .exporter import export_wallpaper as _export_wallpaper
+
+    return _export_wallpaper(entry, settings, options)
 
 
 GRID_CARD_WIDTH = 236
@@ -218,6 +229,8 @@ class ExportWorker(QThread):
         self.decision.set()
 
     def run(self) -> None:
+        from .exporter import ExportOptions
+
         try:
             self.result = export_wallpaper(
                 self.entry, self.settings,
@@ -248,6 +261,8 @@ class MainWindow(QMainWindow):
         self._grid_columns = 0
         self._card_width = 0
         self._load_cover = lru_cache(maxsize=96)(load_cover)
+        self._video_page: VideoFramePage | None = None
+        self._video_tab_placeholder: QWidget | None = None
 
         self.setWindowTitle("Wallpaper 原图导出")
         self.resize(1180, 760)
@@ -282,8 +297,9 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(ui_icon("gallery", "#0b57d0"))
 
         self.tabs.addTab(self._build_gallery_page(), ui_icon("gallery"), "壁纸导出")
-        self.video_page = VideoFramePage()
-        self.tabs.addTab(self.video_page, ui_icon("video"), "视频帧截图")
+        self._video_tab_placeholder = QWidget()
+        self.tabs.addTab(self._video_tab_placeholder, ui_icon("video"), "视频帧截图")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.setCentralWidget(self.tabs)
 
         self.setStatusBar(QStatusBar())
@@ -420,9 +436,42 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
 
+    @property
+    def video_page(self) -> VideoFramePage:
+        if self._video_page is None:
+            from .video_page import VideoFramePage
+
+            page = VideoFramePage()
+            self._video_page = page
+            placeholder = self._video_tab_placeholder
+            if placeholder is not None:
+                index = self.tabs.indexOf(placeholder)
+                if index >= 0:
+                    was_current = self.tabs.currentIndex() == index
+                    label = self.tabs.tabText(index)
+                    icon = self.tabs.tabIcon(index)
+                    self.tabs.blockSignals(True)
+                    try:
+                        self.tabs.removeTab(index)
+                        self.tabs.insertTab(index, page, icon, label)
+                        if was_current:
+                            self.tabs.setCurrentIndex(index)
+                    finally:
+                        self.tabs.blockSignals(False)
+                placeholder.deleteLater()
+                self._video_tab_placeholder = None
+            self._sync_video_page()
+        return self._video_page
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self._video_tab_placeholder is not None and self.tabs.widget(index) is self._video_tab_placeholder:
+            _ = self.video_page
+
     def _sync_video_page(self) -> None:
-        self.video_page.set_settings(self.settings)
-        self.video_page.set_entries(self.entries)
+        if self._video_page is None:
+            return
+        self._video_page.set_settings(self.settings)
+        self._video_page.set_entries(self.entries)
 
     def _apply_filter(self) -> None:
         text = self.search_edit.text().strip().lower()
@@ -581,8 +630,9 @@ def _status_for_entry(entry: WallpaperEntry) -> str:
 
 def run_app() -> int:
     app = QApplication.instance() or QApplication([])
-    window = MainWindow()
+    window = MainWindow(auto_scan=False)
     window.show()
+    QTimer.singleShot(0, window.scan_now)
     return app.exec()
 
 

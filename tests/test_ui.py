@@ -281,3 +281,34 @@ def test_rescan_rediscovers_the_workshop_directory(tmp_path, monkeypatch):
     assert scanned_paths == [fresh_workshop]
     window.close()
     app.processEvents()
+
+
+def test_video_page_is_created_lazily_and_synced_on_tab_switch(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    settings = _settings(tmp_path)
+    video_dir = tmp_path / "100"
+    video_dir.mkdir()
+    video_file = video_dir / "loop.mp4"
+    video_file.write_bytes(b"")
+    entry = WallpaperEntry(
+        workshop_id="100",
+        title="Lazy clip",
+        root=video_dir,
+        project_type="video",
+        main_file=video_file,
+    )
+
+    window = MainWindow(settings=settings, auto_scan=False)
+    assert window._video_page is None
+
+    window.entries = [entry]
+    window._sync_video_page()
+    assert window._video_page is None
+
+    window.tabs.setCurrentIndex(1)
+    assert window._video_page is not None
+    assert window.tabs.widget(1) is window.video_page
+    assert window.video_page.settings is settings
+    assert window.video_page.entries == [entry]
+    window.close()
+    app.processEvents()
